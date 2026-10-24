@@ -1,0 +1,14 @@
+{
+  "name": "Arabic Tracing Worksheet",
+  "short_name": "Tracing",
+  "description": "Make and print Arabic dotted-letter tracing worksheets.",
+  "display": "standalone",
+  "background_color": "#ece6da",
+  "theme_color": "#b4532a",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
