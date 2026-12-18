@@ -153,3 +153,12 @@ input[type=range] { width: 100%; accent-color: var(--accent); height: 26px; }
   .print-pages { display: block; }
   .print-pages svg { display: block; width: 100%; height: auto; break-after: page; page-break-after: always; }
 }
+.pr-status { display: flex; align-items: center; justify-content: center; gap: 10px; font-weight: 600; font-size: 15px; color: var(--ink, #1d1b17); min-height: 1.4em; }
+.pr-pips { display: inline-flex; gap: 5px; }
+.pr-pips i { width: 10px; height: 10px; border-radius: 50%; background: var(--line); }
+.pr-pips i.cur { background: #b4532a; box-shadow: 0 0 0 3px rgba(180, 83, 42, .2); }
+.pr-pips i.done { background: #2e8b57; }
+.note.bad { color: #c0392b; font-weight: 600; font-size: 15px; animation: shake .3s; }
+@keyframes shake { 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
+.celebrate .acc { font-size: 17px; }
+@media (prefers-reduced-motion: reduce) { .note.bad { animation: none; } }

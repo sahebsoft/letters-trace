@@ -1,7 +1,7 @@
 {
   "name": "letters-trace",
   "private": true,
-  "version": "2.0.0",
+  "version": "2.1.0",
   "type": "module",
   "description": "Arabic letter tracing: printable worksheets and on-screen finger tracing practice.",
   "scripts": {

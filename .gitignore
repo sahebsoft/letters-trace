@@ -11,3 +11,5 @@ android/capacitor-cordova-android-plugins/build/
 ios/App/Pods/
 ios/App/build/
 ios/DerivedData/
+*.tsbuildinfo
+*.apk
