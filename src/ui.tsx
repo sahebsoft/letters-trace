@@ -1,0 +1,69 @@
+import type { ReactNode } from 'react';
+
+export function Slider(p: { label: string; value: number; min: number; max: number; step?: number; onChange: (v: number) => void; fmt?: (v: number) => string }) {
+  return (
+    <label className="field">
+      <span className="slider-row">
+        <span>{p.label}</span>
+        <output>{p.fmt ? p.fmt(p.value) : p.value}</output>
+      </span>
+      <input type="range" min={p.min} max={p.max} step={p.step ?? 1} value={p.value} onChange={(e) => p.onChange(+e.target.value)} />
+    </label>
+  );
+}
+
+export function Toggle(p: { label: string; checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <label className="toggle">
+      <span>{p.label}</span>
+      <span className="switch">
+        <input type="checkbox" role="switch" checked={p.checked} onChange={(e) => p.onChange(e.target.checked)} />
+        <span />
+      </span>
+    </label>
+  );
+}
+
+export function Seg<T extends string>(p: { value: T; options: { v: T; label: string }[]; onChange: (v: T) => void; label?: string }) {
+  return (
+    <div className="seg" role="group" aria-label={p.label}>
+      {p.options.map((o) => (
+        <button key={o.v} type="button" aria-pressed={o.v === p.value} onClick={() => p.onChange(o.v)}>
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+const path = (d: string) => <path d={d} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />;
+
+export const Icon: Record<string, ReactNode> = {
+  sheet: <svg viewBox="0 0 24 24">{path('M6 3h9l4 4v14H6zM15 3v4h4M9 12h7M9 16h5')}</svg>,
+  practice: <svg viewBox="0 0 24 24">{path('M4 18c3-1 4-9 8-9s3 6 7 4M18 5l2 2-7 7-3 1 1-3z')}</svg>,
+  letters: <svg viewBox="0 0 24 24">{path('M4 5h7v7H4zM13 5h7v7h-7zM4 14h7v6H4zM13 14h7v6h-7z')}</svg>,
+  saved: <svg viewBox="0 0 24 24">{path('M6 3h12v18l-6-4-6 4z')}</svg>,
+  pdf: <svg viewBox="0 0 24 24">{path('M12 4v11M7 10l5 5 5-5M5 20h14')}</svg>,
+  share: <svg viewBox="0 0 24 24">{path('M12 15V4M8 8l4-4 4 4M5 12v8h14v-8')}</svg>,
+  print: <svg viewBox="0 0 24 24">{path('M7 9V3h10v6M7 17H4v-7h16v7h-3M7 14h10v7H7z')}</svg>,
+  save: <svg viewBox="0 0 24 24">{path('M5 4h11l3 3v13H5zM8 4v5h8V4M8 20v-6h8v6')}</svg>,
+  speaker: <svg viewBox="0 0 24 24">{path('M4 9h4l5-4v14l-5-4H4zM16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11')}</svg>,
+  undo: <svg viewBox="0 0 24 24">{path('M9 6L4 11l5 5M4 11h10a5 5 0 0 1 0 10h-3')}</svg>,
+  clear: <svg viewBox="0 0 24 24">{path('M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13')}</svg>,
+  play: <svg viewBox="0 0 24 24">{path('M7 5l12 7-12 7z')}</svg>,
+  next: <svg viewBox="0 0 24 24">{path('M15 5l-7 7 7 7')}</svg>,
+  prev: <svg viewBox="0 0 24 24">{path('M9 5l7 7-7 7')}</svg>,
+  globe: <svg viewBox="0 0 24 24">{path('M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18')}</svg>,
+  install: <svg viewBox="0 0 24 24">{path('M12 3v12M7 10l5 5 5-5M4 19h16')}</svg>,
+  close: <svg viewBox="0 0 24 24">{path('M6 6l12 12M18 6L6 18')}</svg>,
+  copy: <svg viewBox="0 0 24 24">{path('M8 8h11v12H8zM5 16V4h11')}</svg>,
+  eye: <svg viewBox="0 0 24 24">{path('M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z')}</svg>,
+};
+
+export const Stars = ({ n, of = 3 }: { n: number; of?: number }) => (
+  <div className="stars" aria-label={`${n} / ${of}`}>
+    {Array.from({ length: of }, (_, i) => (
+      <span key={i} className={i < n ? '' : 'off'}>★</span>
+    ))}
+  </div>
+);

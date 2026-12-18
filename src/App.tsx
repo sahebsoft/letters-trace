@@ -1,0 +1,136 @@
+import { useEffect, useRef, useState } from 'react';
+import { I18n, STRINGS, type Lang } from './lib/i18n';
+import { isNative, store } from './lib/native';
+import { newSheet, type Sheet } from './engine/worksheet';
+import { LETTERS } from './data/letters';
+import { letterSheetText } from './data/templates';
+import { WorksheetScreen } from './screens/WorksheetScreen';
+import { PracticeScreen, type Progress, type Target } from './screens/PracticeScreen';
+import { LettersScreen } from './screens/LettersScreen';
+import { SavedScreen } from './screens/SavedScreen';
+import { Icon } from './ui';
+
+type Tab = 'practice' | 'letters' | 'sheet' | 'saved';
+
+interface BeforeInstallPromptEvent extends Event { prompt: () => Promise<void> }
+
+export default function App() {
+  const [loaded, setLoaded] = useState(false);
+  const [lang, setLang] = useState<Lang>(() => (navigator.language.startsWith('ar') ? 'ar' : 'en'));
+  const [tab, setTab] = useState<Tab>('practice');
+  const [sheet, setSheet] = useState<Sheet>(() => newSheet());
+  const [sheets, setSheets] = useState<Sheet[]>([]);
+  const [progress, setProgress] = useState<Progress>({});
+  const [target, setTarget] = useState<Target>({ letter: 1, form: 'iso', custom: '' });
+  const [toastMsg, setToastMsg] = useState('');
+  const [installEvt, setInstallEvt] = useState<BeforeInstallPromptEvent | null>(null);
+  const toastTimer = useRef(0);
+  const t = STRINGS[lang];
+
+  // Restore everything once, then persist on change.
+  useEffect(() => {
+    (async () => {
+      const [l, sh, all, pr, tg, tb] = await Promise.all([
+        store.get<Lang | null>('lang', null), store.get<Sheet | null>('sheet', null), store.get<Sheet[]>('sheets', []),
+        store.get<Progress>('progress', {}), store.get<Target | null>('target', null), store.get<Tab | null>('tab', null),
+      ]);
+      if (l) setLang(l);
+      if (sh) setSheet({ ...newSheet(), ...sh });
+      setSheets(all);
+      setProgress(pr);
+      if (tg) setTarget(tg);
+      if (tb) setTab(tb);
+      setLoaded(true);
+    })();
+  }, []);
+  useEffect(() => { if (loaded) store.set('lang', lang); }, [lang, loaded]);
+  useEffect(() => { if (loaded) store.set('sheets', sheets); }, [sheets, loaded]);
+  useEffect(() => { if (loaded) store.set('progress', progress); }, [progress, loaded]);
+  useEffect(() => { if (loaded) store.set('target', target); }, [target, loaded]);
+  useEffect(() => { if (loaded) store.set('tab', tab); }, [tab, loaded]);
+  useEffect(() => {
+    if (!loaded) return;
+    const id = setTimeout(() => store.set('sheet', sheet), 400);
+    return () => clearTimeout(id);
+  }, [sheet, loaded]);
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+  }, [lang]);
+
+  useEffect(() => {
+    if (isNative) {
+      import('@capacitor/splash-screen').then(({ SplashScreen }) => SplashScreen.hide()).catch(() => {});
+      return;
+    }
+    const onBip = (e: Event) => { e.preventDefault(); setInstallEvt(e as BeforeInstallPromptEvent); };
+    window.addEventListener('beforeinstallprompt', onBip);
+    try {
+      if (import.meta.env.PROD && window.isSecureContext && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+    } catch { /* sandboxed */ }
+    return () => window.removeEventListener('beforeinstallprompt', onBip);
+  }, []);
+
+  const toast = (m: string) => {
+    clearTimeout(toastTimer.current);
+    setToastMsg(m);
+    if (m) toastTimer.current = window.setTimeout(() => setToastMsg(''), 3500);
+  };
+
+  const saveSheet = () => {
+    const s = { ...sheet, name: sheet.name || sheet.title, updated: Date.now() };
+    setSheet(s);
+    setSheets((all) => [...all.filter((x) => x.id !== s.id), s]);
+    toast(t.saved);
+  };
+
+  const tabs: { id: Tab; label: string; icon: React.ReactNode }[] = [
+    { id: 'practice', label: t.tabPractice, icon: Icon.practice },
+    { id: 'letters', label: t.tabLetters, icon: Icon.letters },
+    { id: 'sheet', label: t.tabSheet, icon: Icon.sheet },
+    { id: 'saved', label: t.tabSaved, icon: Icon.saved },
+  ];
+
+  return (
+    <I18n.Provider value={{ t, lang }}>
+      <div className="app">
+        <header className="topbar">
+          <div className="brand"><img src="icons/icon.svg" alt="" />{t.appName}</div>
+          {installEvt && (
+            <button className="btn ghost" onClick={() => { installEvt.prompt(); setInstallEvt(null); }}>{Icon.install}{t.install}</button>
+          )}
+          <button className="btn ghost" onClick={() => setLang(lang === 'ar' ? 'en' : 'ar')}>{Icon.globe}{t.language}</button>
+        </header>
+        <nav className="tabs">
+          {tabs.map((x) => (
+            <button key={x.id} aria-current={tab === x.id ? 'page' : undefined} onClick={() => setTab(x.id)}>
+              {x.icon}
+              {x.label}
+            </button>
+          ))}
+        </nav>
+        <main className="main">
+          {tab === 'practice' && <PracticeScreen target={target} setTarget={setTarget} progress={progress} setProgress={setProgress} />}
+          {tab === 'letters' && (
+            <LettersScreen
+              progress={progress}
+              onTrace={(i) => { setTarget({ ...target, letter: i, form: 'iso' }); setTab('practice'); }}
+              onSheet={(i) => { setSheet({ ...newSheet(), text: letterSheetText(LETTERS[i]), title: `حرف ${LETTERS[i].name}` }); setTab('sheet'); }}
+            />
+          )}
+          {tab === 'sheet' && <WorksheetScreen sheet={sheet} setSheet={setSheet} onSave={saveSheet} toast={toast} />}
+          {tab === 'saved' && (
+            <SavedScreen
+              sheets={sheets}
+              onOpen={(s) => { setSheet(s); setTab('sheet'); }}
+              onDelete={(id) => setSheets((all) => all.filter((x) => x.id !== id))}
+              onDuplicate={(s) => setSheets((all) => [...all, { ...s, id: newSheet().id, name: (s.name || s.title) + ' (2)', updated: Date.now() }])}
+            />
+          )}
+        </main>
+        {toastMsg && <div className="toast" role="status">{toastMsg}</div>}
+      </div>
+    </I18n.Provider>
+  );
+}

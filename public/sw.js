@@ -1,5 +1,5 @@
 // Network-first; keeps a copy of everything same-origin so the worksheet opens offline.
-const CACHE = 'tracing-v1';
+const CACHE = 'letters-trace-v2';
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener('fetch', (e) => {
