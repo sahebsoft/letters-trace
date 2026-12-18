@@ -56,6 +56,8 @@ export function PracticeScreen({ target, setTarget, progress, setProgress }: {
   const [result, setResult] = useState<{ stars: number; msg: string } | null>(null);
   const [hint, setHint] = useState('');
   const strokes = useRef<Pt[][]>([]);
+  // Mirrors strokes.current.length so the Undo button re-renders when a stroke is added or removed.
+  const [drawn, setDrawn] = useState(0);
   const drawing = useRef<Pt[] | null>(null);
   const covered = useRef<Uint8Array>(new Uint8Array(0));
   const onOff = useRef({ on: 0, off: 0 });
@@ -136,6 +138,7 @@ export function PracticeScreen({ target, setTarget, progress, setProgress }: {
 
   const reset = useCallback(() => {
     strokes.current = [];
+    setDrawn(0);
     drawing.current = null;
     covered.current = new Uint8Array(samples.length);
     onOff.current = { on: 0, off: 0 };
@@ -221,12 +224,14 @@ export function PracticeScreen({ target, setTarget, progress, setProgress }: {
   const onUp = () => {
     if (!drawing.current) return;
     strokes.current.push(drawing.current);
+    setDrawn(strokes.current.length);
     drawing.current = null;
     finish();
   };
 
   const undo = () => {
     strokes.current.pop();
+    setDrawn(strokes.current.length);
     covered.current = new Uint8Array(samples.length);
     onOff.current = { on: 0, off: 0 };
     for (const s of strokes.current) for (const p of s) addPoint(...p);
@@ -381,7 +386,7 @@ export function PracticeScreen({ target, setTarget, progress, setProgress }: {
       <div className="pr-row">
         <button className="btn" onClick={say}>{Icon.speaker}{t.listen}</button>
         <button className="btn" onClick={showMe}>{Icon.play}{lang === 'ar' ? 'أرني' : 'Show me'}</button>
-        <button className="btn" onClick={undo} disabled={!strokes.current.length}>{Icon.undo}{t.undo}</button>
+        <button className="btn" onClick={undo} disabled={!drawn}>{Icon.undo}{t.undo}</button>
         <button className="btn" onClick={reset}>{Icon.clear}{t.clear}</button>
       </div>
       <div className="pr-row" style={{ maxWidth: 560, alignItems: 'center' }}>

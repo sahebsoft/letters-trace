@@ -20,6 +20,8 @@ export default function App() {
   const [tab, setTab] = useState<Tab>('practice');
   const [sheet, setSheet] = useState<Sheet>(() => newSheet());
   const [sheets, setSheets] = useState<Sheet[]>([]);
+  // True once the open worksheet has edits that aren't in My sheets yet.
+  const [dirty, setDirty] = useState(false);
   const [progress, setProgress] = useState<Progress>({});
   const [target, setTarget] = useState<Target>({ letter: 1, form: 'iso', custom: '' });
   const [toastMsg, setToastMsg] = useState('');
@@ -30,12 +32,14 @@ export default function App() {
   // Restore everything once, then persist on change.
   useEffect(() => {
     (async () => {
-      const [l, sh, all, pr, tg, tb] = await Promise.all([
+      const [l, sh, all, pr, tg, tb, dt] = await Promise.all([
         store.get<Lang | null>('lang', null), store.get<Sheet | null>('sheet', null), store.get<Sheet[]>('sheets', []),
         store.get<Progress>('progress', {}), store.get<Target | null>('target', null), store.get<Tab | null>('tab', null),
+        store.get<boolean>('sheetDirty', false),
       ]);
       if (l) setLang(l);
       if (sh) setSheet({ ...newSheet(), ...sh });
+      setDirty(dt);
       setSheets(all);
       setProgress(pr);
       if (tg) setTarget(tg);
@@ -48,6 +52,7 @@ export default function App() {
   useEffect(() => { if (loaded) store.set('progress', progress); }, [progress, loaded]);
   useEffect(() => { if (loaded) store.set('target', target); }, [target, loaded]);
   useEffect(() => { if (loaded) store.set('tab', tab); }, [tab, loaded]);
+  useEffect(() => { if (loaded) store.set('sheetDirty', dirty); }, [dirty, loaded]);
   useEffect(() => {
     if (!loaded) return;
     const id = setTimeout(() => store.set('sheet', sheet), 400);
@@ -78,11 +83,36 @@ export default function App() {
     if (m) toastTimer.current = window.setTimeout(() => setToastMsg(''), 3500);
   };
 
+  const storeSheet = (s: Sheet) => {
+    const saved = { ...s, name: s.name || s.title, updated: Date.now() };
+    setSheets((all) => [...all.filter((x) => x.id !== saved.id), saved]);
+    setDirty(false);
+    return saved;
+  };
+
   const saveSheet = () => {
-    const s = { ...sheet, name: sheet.name || sheet.title, updated: Date.now() };
-    setSheet(s);
-    setSheets((all) => [...all.filter((x) => x.id !== s.id), s]);
+    setSheet(storeSheet(sheet));
     toast(t.saved);
+  };
+
+  const editSheet = (s: Sheet) => {
+    setSheet(s);
+    setDirty(true);
+  };
+
+  // Opening another worksheet keeps the current one: unsaved edits go to My sheets first.
+  const openSheet = (next: Sheet) => {
+    if (next.id === sheet.id) {
+      // Re-opening the sheet being edited: the open copy is the newest, keep it.
+      setTab('sheet');
+      return;
+    }
+    if (dirty) {
+      storeSheet(sheet);
+      toast(t.autoSaved);
+    }
+    setSheet(next);
+    setTab('sheet');
   };
 
   const tabs: { id: Tab; label: string; icon: React.ReactNode }[] = [
@@ -116,14 +146,14 @@ export default function App() {
             <LettersScreen
               progress={progress}
               onTrace={(i) => { setTarget({ ...target, letter: i, form: 'iso' }); setTab('practice'); }}
-              onSheet={(i) => { setSheet({ ...newSheet(), text: letterSheetText(LETTERS[i]), title: `حرف ${LETTERS[i].name}` }); setTab('sheet'); }}
+              onSheet={(i) => openSheet(newSheet({ text: letterSheetText(LETTERS[i]), title: `حرف ${LETTERS[i].name}` }))}
             />
           )}
-          {tab === 'sheet' && <WorksheetScreen sheet={sheet} setSheet={setSheet} onSave={saveSheet} toast={toast} />}
+          {tab === 'sheet' && <WorksheetScreen sheet={sheet} setSheet={editSheet} onSave={saveSheet} toast={toast} />}
           {tab === 'saved' && (
             <SavedScreen
               sheets={sheets}
-              onOpen={(s) => { setSheet(s); setTab('sheet'); }}
+              onOpen={openSheet}
               onDelete={(id) => setSheets((all) => all.filter((x) => x.id !== id))}
               onDuplicate={(s) => setSheets((all) => [...all, { ...s, id: newSheet().id, name: (s.name || s.title) + ' (2)', updated: Date.now() }])}
             />

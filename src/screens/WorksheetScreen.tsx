@@ -50,7 +50,6 @@ export function WorksheetScreen({ sheet, setSheet, onSave, toast }: {
   const [view, setView] = useState<'edit' | 'preview'>('preview');
   const [busy, setBusy] = useState(false);
   const [narrow, setNarrow] = useState(() => matchMedia('(max-width: 899px)').matches);
-  const [printing, setPrinting] = useState(false);
   useEffect(() => {
     const mq = matchMedia('(max-width: 899px)');
     const f = () => setNarrow(mq.matches);
@@ -64,7 +63,7 @@ export function WorksheetScreen({ sheet, setSheet, onSave, toast }: {
     if (busy) return;
     if (kind === 'print' && !isNative) {
       // The browser prints the vector pages directly (sharper than the PDF images).
-      setPrinting(true);
+      window.print();
       return;
     }
     setBusy(true);
@@ -82,16 +81,14 @@ export function WorksheetScreen({ sheet, setSheet, onSave, toast }: {
     setBusy(false);
   };
 
+  // Paper size for browser printing. Together with the always-mounted print pages below, nothing is
+  // torn down around window.print(), which phones often return from before the page is captured.
   useEffect(() => {
-    if (!printing) return;
     const style = document.createElement('style');
     style.textContent = `@page { size: ${sheet.paper === 'a4' ? 'A4' : 'letter'} portrait; margin: 0 }`;
     document.head.appendChild(style);
-    const done = () => setPrinting(false);
-    window.addEventListener('afterprint', done, { once: true });
-    const id = setTimeout(() => { window.print(); setTimeout(done, 500); }, 50);
-    return () => { clearTimeout(id); style.remove(); window.removeEventListener('afterprint', done); };
-  }, [printing, sheet.paper]);
+    return () => style.remove();
+  }, [sheet.paper]);
 
   const pageScaleSmall = narrow; // phones: keep trace lines visible when the page is shrunk
 
@@ -175,7 +172,8 @@ export function WorksheetScreen({ sheet, setSheet, onSave, toast }: {
           ))}
         </div>
       </div>
-      {printing && createPortal(<div className="print-pages">{pages.map((p, i) => <PageSvg key={i} page={p} />)}</div>, document.body)}
+      {/* Hidden on screen (styles.css shows it only in @media print). */}
+      {!isNative && createPortal(<div className="print-pages">{pages.map((p, i) => <PageSvg key={i} page={p} />)}</div>, document.body)}
     </div>
   );
 }
