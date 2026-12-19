@@ -13,3 +13,4 @@ ios/App/build/
 ios/DerivedData/
 *.tsbuildinfo
 *.apk
+release/
