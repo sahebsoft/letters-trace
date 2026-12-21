@@ -35,7 +35,7 @@ export function LettersScreen({ progress, onTrace, onSheet }: {
           <div className="modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={l.name}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <div style={{ flex: 1, fontWeight: 600, fontSize: 18 }}>{l.name} · {l.en}</div>
-              <button className="icon-btn" onClick={() => setOpen(null)} aria-label="close">{Icon.close}</button>
+              <button className="icon-btn" onClick={() => setOpen(null)} aria-label={t.close}>{Icon.close}</button>
             </div>
             <div style={{ textAlign: 'center', fontFamily: "'Noto Naskh Arabic', serif", fontSize: 110, lineHeight: 1.3 }}>{l.ch}</div>
             <div className="forms" dir="rtl">

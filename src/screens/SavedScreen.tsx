@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { PageSvg } from '../engine/render';
 import type { Sheet } from '../engine/worksheet';
 import { useI18n } from '../lib/i18n';
@@ -5,7 +6,9 @@ import { Icon } from '../ui';
 import { usePages } from './WorksheetScreen';
 
 function Thumb({ sheet }: { sheet: Sheet }) {
-  const { pages } = usePages(sheet);
+  // Only the first page is shown: trace just the first few lines.
+  const first = useMemo(() => ({ ...sheet, text: sheet.text.split('\n').filter((l) => l.trim()).slice(0, 4).join('\n') }), [sheet]);
+  const { pages } = usePages(first);
   return pages[0] ? <PageSvg page={pages[0]} className="page-svg" /> : null;
 }
 
@@ -26,7 +29,7 @@ export function SavedScreen({ sheets, onOpen, onDelete, onDuplicate }: {
             <Thumb sheet={s} />
           </button>
           <div className="meta">
-            <b dir="auto">{s.name || s.title || t.untitled}</b>
+            <b dir="auto">{s.title || s.name || t.untitled}</b>
             <span className="note">{fmt.format(s.updated)}</span>
             <div className="acts">
               <button className="btn" style={{ flex: 1 }} onClick={() => onOpen(s)}>{t.open}</button>

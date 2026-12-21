@@ -1,66 +1,84 @@
 import { useEffect, useMemo, useState } from 'react';
-import { FONTS, fontFamily } from '../engine/fonts';
+import { createPortal } from 'react-dom';
+import { FONTS, fontFamily, type FontId } from '../engine/fonts';
 import { getTrace } from '../engine/trace';
-import { INKS, PAPER, contentWidth, layout, sheetLines, type Guides, type Page, type Paper, type Sheet } from '../engine/worksheet';
+import {
+  INKS, LIMITS, PAPER, SHEET_FONTS, contentWidth, layout, sheetLines, sheetSize,
+  type Guides, type Page, type Paper, type Sheet, type SizeKey,
+} from '../engine/worksheet';
 import { PageSvg } from '../engine/render';
 import { pagesToPdf } from '../engine/pdf';
 import { templates } from '../data/templates';
 import { isNative, printPdf, savePdf, sharePdf } from '../lib/native';
 import { useI18n } from '../lib/i18n';
-import { Icon, Seg, Slider, Toggle } from '../ui';
-import { createPortal } from 'react-dom';
+import { Icon, Seg, Stepper, Toggle } from '../ui';
 
-/** Recomputes the sheet's pages whenever a line's tracing strokes finish computing. */
-export function usePages(sheet: Sheet): { pages: Page[]; ready: boolean } {
+/** Wraps the text into rows and traces them; pages update as each row's strokes arrive. */
+export function usePages(sheet: Sheet): { pages: Page[]; ready: boolean; cut: boolean } {
+  const font = fontFamily(sheet.font), size = sheetSize(sheet), W = contentWidth(sheet);
+  // Typing shouldn't re-trace on every key press.
+  const [text, setText] = useState(sheet.text);
+  useEffect(() => {
+    if (text === sheet.text) return;
+    const id = setTimeout(() => setText(sheet.text), 300);
+    return () => clearTimeout(id);
+  }, [sheet.text, text]);
+
+  const [rows, setRows] = useState<{ lines: string[]; cut: boolean; key: string } | null>(null);
   const [ver, setVer] = useState(0);
-  const lines = useMemo(() => sheetLines(sheet), [sheet.text]);
-  const font = fontFamily(sheet.font), W = contentWidth(sheet);
   const [ready, setReady] = useState(false);
+  const paper = sheet.paper, sizeKey = sheet.size, fontId = sheet.font;
   useEffect(() => {
     let live = true;
     setReady(false);
-    Promise.all(lines.map((l) => getTrace(l, font, sheet.size, W).then(() => live && setVer((v) => v + 1)))).then(() => live && setReady(true));
+    document.fonts.load(`${size}px ${font}`, text || 'ا').catch(() => []).then(async () => {
+      if (!live) return;
+      const r = sheetLines({ text, font: fontId, size: sizeKey, paper } as Sheet);
+      setRows({ ...r, key: `${text}|${fontId}|${sizeKey}|${paper}` });
+      await Promise.all(r.lines.map((l) => getTrace(l, font, size, W).then(() => live && setVer((v) => v + 1))));
+      if (live) setReady(true);
+    });
     return () => { live = false; };
-  }, [lines, font, sheet.size, W]);
+  }, [text, font, fontId, size, sizeKey, W, paper]);
+
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const pages = useMemo(() => layout(sheet, lines), [sheet, lines, ver]);
-  return { pages, ready };
+  const pages = useMemo(() => layout(sheet, rows?.lines ?? []), [sheet, rows, ver]);
+  return { pages, ready: ready && !!rows, cut: !!rows?.cut };
 }
 
 export async function buildSheetPdf(sheet: Sheet) {
-  const lines = sheetLines(sheet);
-  await Promise.all(lines.map((l) => getTrace(l, fontFamily(sheet.font), sheet.size, contentWidth(sheet))));
+  const font = fontFamily(sheet.font), size = sheetSize(sheet);
+  await document.fonts.load(`${size}px ${font}`, sheet.text || 'ا').catch(() => []);
+  const { lines } = sheetLines(sheet);
+  await Promise.all(lines.map((l) => getTrace(l, font, size, contentWidth(sheet))));
   return pagesToPdf(layout(sheet, lines), PAPER[sheet.paper].pt);
 }
 
 // ASCII names travel safely through share sheets, email and older file systems.
 const fileName = (s: Sheet) => {
-  const slug = (s.name || s.title).normalize('NFKD').replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-').toLowerCase().slice(0, 40);
+  const slug = s.title.normalize('NFKD').replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-').toLowerCase().slice(0, 40);
   return `${slug || 'tracing-worksheet'}-${new Date().toISOString().slice(0, 10)}.pdf`;
 };
 
-export function WorksheetScreen({ sheet, setSheet, onSave, toast }: {
+export function WorksheetScreen({ sheet, setSheet, onSave, onNew, saved, dirty, toast }: {
   sheet: Sheet;
   setSheet: (s: Sheet) => void;
   onSave: () => void;
+  onNew: (patch: Partial<Sheet>) => void; // start another sheet, keeping this one
+  saved: boolean;                          // this sheet is in My sheets
+  dirty: boolean;                          // it has edits that aren't in My sheets yet
   toast: (m: string) => void;
 }) {
   const { t, lang } = useI18n();
-  const { pages, ready } = usePages(sheet);
-  const [view, setView] = useState<'edit' | 'preview'>('preview');
+  const { pages, ready, cut } = usePages(sheet);
   const [busy, setBusy] = useState(false);
-  const [narrow, setNarrow] = useState(() => matchMedia('(max-width: 899px)').matches);
-  useEffect(() => {
-    const mq = matchMedia('(max-width: 899px)');
-    const f = () => setNarrow(mq.matches);
-    mq.addEventListener('change', f);
-    return () => mq.removeEventListener('change', f);
-  }, []);
   const set = <K extends keyof Sheet>(k: K, v: Sheet[K]) => setSheet({ ...sheet, [k]: v, updated: Date.now() });
   const patch = (p: Partial<Sheet>) => setSheet({ ...sheet, ...p, updated: Date.now() });
+  const empty = !sheet.text.trim();
 
   const run = async (kind: 'pdf' | 'share' | 'print') => {
     if (busy) return;
+    if (empty) { toast(t.typeFirst); return; }
     if (kind === 'print' && !isNative) {
       // The browser prints the vector pages directly (sharper than the PDF images).
       window.print();
@@ -77,8 +95,9 @@ export function WorksheetScreen({ sheet, setSheet, onSave, toast }: {
       else toast('');
     } catch (e) {
       toast(`${t.failed} ${(e as Error).message}`);
+    } finally {
+      setBusy(false);
     }
-    setBusy(false);
   };
 
   // Paper size for browser printing. Together with the always-mounted print pages below, nothing is
@@ -90,86 +109,90 @@ export function WorksheetScreen({ sheet, setSheet, onSave, toast }: {
     return () => style.remove();
   }, [sheet.paper]);
 
-  const pageScaleSmall = narrow; // phones: keep trace lines visible when the page is shrunk
+  const fonts = FONTS.filter((f) => SHEET_FONTS.includes(f.id));
 
   return (
-    <div className="ws" data-view={narrow ? view : undefined}>
-      <div className="mobile-switch" style={{ gridColumn: '1 / -1' }}>
-        <Seg value={view} onChange={setView} options={[{ v: 'edit', label: t.edit }, { v: 'preview', label: `${t.preview} · ${t.pages(pages.length)}` }]} />
-      </div>
-
+    <div className="ws">
       <div className="ws-controls panel section">
+        <div className="ws-head">
+          <span className="ws-state">{saved ? (dirty ? t.unsavedChanges : t.savedState) : t.newSheetState}</span>
+          <button type="button" className="btn ghost small" onClick={() => onNew({ text: '' })}>{Icon.plus}{t.newSheet}</button>
+        </div>
+        {/* The title is also the sheet's name in My sheets, so it stays visible. */}
         <label className="field">
-          {t.text}
-          <textarea dir="rtl" rows={4} value={sheet.text} onChange={(e) => set('text', e.target.value)} />
+          {t.title}
+          <input type="text" dir="auto" maxLength={80} value={sheet.title} onChange={(e) => set('title', e.target.value)} />
         </label>
+        <div className="field">
+          <span className="field-head">
+            <label htmlFor="ws-text">{t.text}</label>
+            {!empty && <button type="button" className="link-btn" onClick={() => (saved ? onNew({ text: '' }) : set('text', ''))}>{t.clearText}</button>}
+          </span>
+          <textarea id="ws-text" dir="rtl" rows={3} value={sheet.text} maxLength={LIMITS.chars} placeholder={t.textPlaceholder}
+            onChange={(e) => set('text', e.target.value)} />
+        </div>
         <div className="field">
           {t.quick}
           <div className="chips">
             {templates(t).map((tp) => (
-              <button key={tp.label} className="chip" onClick={() => patch(tp.patch)}>{tp.label}</button>
+              <button key={tp.label} type="button" className="chip" onClick={() => (saved ? onNew(tp.patch) : patch(tp.patch))}>{tp.label}</button>
             ))}
           </div>
         </div>
 
-        <h3>{t.style}</h3>
-        <label className="field">
-          {t.font}
-          <select value={sheet.font} onChange={(e) => set('font', e.target.value as Sheet['font'])}>
-            {FONTS.map((f) => (
-              <option key={f.id} value={f.id}>{lang === 'ar' ? f.ar : f.en}</option>
-            ))}
-          </select>
-        </label>
-        <Slider label={t.size} value={sheet.size} min={40} max={160} step={2} onChange={(v) => set('size', v)} />
-        <Slider label={t.dash} value={sheet.dash} min={2} max={24} onChange={(v) => set('dash', v)} />
-        <Slider label={t.gap} value={sheet.gap} min={2} max={20} onChange={(v) => set('gap', v)} />
-        <Slider label={t.thick} value={sheet.thick} min={0.5} max={6} step={0.1} onChange={(v) => set('thick', v)} fmt={(v) => v.toFixed(1)} />
         <div className="field">
-          {t.ink}
-          <div className="swatches">
-            {INKS.map((c) => (
-              <button key={c} className="swatch" style={{ background: c }} aria-label={c} aria-pressed={sheet.ink === c} onClick={() => set('ink', c)} />
-            ))}
+          {t.size}
+          <Seg<SizeKey> value={sheet.size} onChange={(v) => set('size', v)} label={t.size}
+            options={[{ v: 's', label: t.sizeS }, { v: 'm', label: t.sizeM }, { v: 'l', label: t.sizeL }]} />
+        </div>
+        <Stepper label={t.reps} value={sheet.reps} min={LIMITS.reps[0]} max={LIMITS.reps[1]} onChange={(v) => set('reps', v)} />
+
+        <details className="more">
+          <summary>{t.moreOptions}</summary>
+          <div className="section">
+            <label className="field">
+              {t.font}
+              <select value={sheet.font} onChange={(e) => set('font', e.target.value as FontId)}>
+                {fonts.map((f) => <option key={f.id} value={f.id}>{lang === 'ar' ? f.ar : f.en}</option>)}
+              </select>
+            </label>
+            <Stepper label={t.blanks} value={sheet.blanks} min={LIMITS.blanks[0]} max={LIMITS.blanks[1]} onChange={(v) => set('blanks', v)} />
+            <Toggle label={t.starts} checked={sheet.starts} onChange={(v) => set('starts', v)} />
+            <div className="field">
+              {t.ink}
+              <div className="swatches">
+                {INKS.map((c, i) => (
+                  <button key={c} type="button" className="swatch" style={{ background: c }} aria-label={`${t.ink} ${i + 1}`} aria-pressed={sheet.ink === c} onClick={() => set('ink', c)} />
+                ))}
+              </div>
+            </div>
+            <div className="field">
+              {t.guides}
+              <Seg<Guides> value={sheet.guides} onChange={(v) => set('guides', v)} label={t.guides}
+                options={[{ v: 'four', label: t.guidesFour }, { v: 'base', label: t.guidesBase }]} />
+            </div>
+            <Toggle label={t.nameLine} checked={sheet.nameLine} onChange={(v) => set('nameLine', v)} />
+            <div className="field">
+              {t.paper}
+              <Seg<Paper> value={sheet.paper} onChange={(v) => set('paper', v)} label={t.paper} options={[{ v: 'a4', label: 'A4' }, { v: 'letter', label: 'US Letter' }]} />
+            </div>
           </div>
-        </div>
-        <Toggle label={t.starts} checked={sheet.starts} onChange={(v) => set('starts', v)} />
-        <Toggle label={t.outline} checked={sheet.outline} onChange={(v) => set('outline', v)} />
-
-        <h3>{t.rows}</h3>
-        <Toggle label={t.model} checked={sheet.model} onChange={(v) => set('model', v)} />
-        <Slider label={t.reps} value={sheet.reps} min={1} max={6} onChange={(v) => set('reps', v)} />
-        <Toggle label={t.fade} checked={sheet.fade} onChange={(v) => set('fade', v)} />
-        <Slider label={t.blanks} value={sheet.blanks} min={0} max={4} onChange={(v) => set('blanks', v)} />
-        <div className="field">
-          {t.guides}
-          <Seg<Guides> value={sheet.guides} onChange={(v) => set('guides', v)} options={[{ v: 'four', label: t.guidesFour }, { v: 'base', label: t.guidesBase }, { v: 'none', label: t.guidesNone }]} />
-        </div>
-
-        <h3>{t.page}</h3>
-        <label className="field">
-          {t.title}
-          <input type="text" dir="auto" value={sheet.title} onChange={(e) => set('title', e.target.value)} />
-        </label>
-        <div className="field">
-          {t.paper}
-          <Seg<Paper> value={sheet.paper} onChange={(v) => set('paper', v)} options={[{ v: 'a4', label: 'A4' }, { v: 'letter', label: 'US Letter' }]} />
-        </div>
-        <Toggle label={t.nameLine} checked={sheet.nameLine} onChange={(v) => set('nameLine', v)} />
-        <Toggle label={t.footer} checked={sheet.footer} onChange={(v) => set('footer', v)} />
+        </details>
       </div>
 
       <div className="ws-preview">
-        <div className="ws-actions">
-          <button className="btn primary" disabled={busy} onClick={() => run('pdf')}>{Icon.pdf}{t.pdf}</button>
-          <button className="btn" disabled={busy} onClick={() => run('share')}>{Icon.share}{t.share}</button>
-          <button className="btn" disabled={busy} onClick={() => run('print')}>{Icon.print}{t.print}</button>
-          <button className="btn ghost" onClick={onSave} aria-label={t.save} title={t.save}>{Icon.save}<span className="lbl">{t.save}</span></button>
+        <div className="ws-meta note">
+          {empty ? t.typeFirst : `${t.pages(pages.length)}${ready ? '' : ' · …'}`}
+          {cut && <span className="warn"> · {t.textCut}</span>}
         </div>
-        <div className="pages" style={{ display: 'flex', flexDirection: 'column', gap: 18, width: '100%', alignItems: 'center', opacity: ready ? 1 : 0.85 }}>
-          {pages.map((p, i) => (
-            <PageSvg key={i} page={p} className={'page-svg' + (pageScaleSmall ? ' small' : '')} />
-          ))}
+        <div className="pages" aria-busy={!ready}>
+          {pages.map((p, i) => <PageSvg key={i} page={p} className="page-svg small" label={t.pageLabel(i + 1)} />)}
+        </div>
+        <div className="ws-actions">
+          <button className="btn primary" disabled={busy || empty} onClick={() => run('pdf')}>{Icon.pdf}{t.pdf}</button>
+          <button className="btn" disabled={busy || empty} onClick={() => run('share')}>{Icon.share}{t.share}</button>
+          <button className="btn" disabled={busy || empty} onClick={() => run('print')}>{Icon.print}{t.print}</button>
+          <button className="btn ghost" disabled={empty} onClick={onSave} aria-label={t.save} title={t.save}>{Icon.save}<span className="lbl">{t.save}</span></button>
         </div>
       </div>
       {/* Hidden on screen (styles.css shows it only in @media print). */}

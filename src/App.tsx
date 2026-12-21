@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { I18n, STRINGS, type Lang } from './lib/i18n';
 import { isNative, store } from './lib/native';
-import { newSheet, type Sheet } from './engine/worksheet';
+import { newSheet, normalizeSheet, type Sheet } from './engine/worksheet';
 import { LETTERS } from './data/letters';
 import { letterSheetText } from './data/templates';
 import { WorksheetScreen } from './screens/WorksheetScreen';
@@ -33,14 +33,14 @@ export default function App() {
   useEffect(() => {
     (async () => {
       const [l, sh, all, pr, tg, tb, dt] = await Promise.all([
-        store.get<Lang | null>('lang', null), store.get<Sheet | null>('sheet', null), store.get<Sheet[]>('sheets', []),
+        store.get<Lang | null>('lang', null), store.get<unknown>('sheet', null), store.get<unknown[]>('sheets', []),
         store.get<Progress>('progress', {}), store.get<Target | null>('target', null), store.get<Tab | null>('tab', null),
         store.get<boolean>('sheetDirty', false),
       ]);
       if (l) setLang(l);
-      if (sh) setSheet({ ...newSheet(), ...sh });
+      if (sh) setSheet(normalizeSheet(sh));
       setDirty(dt);
-      setSheets(all);
+      setSheets(Array.isArray(all) ? all.map(normalizeSheet) : []);
       setProgress(pr);
       if (tg) setTarget(tg);
       if (tb) setTab(tb);
@@ -58,6 +58,22 @@ export default function App() {
     const id = setTimeout(() => store.set('sheet', sheet), 400);
     return () => clearTimeout(id);
   }, [sheet, loaded]);
+  // The debounced save above can miss the last edit if the app is backgrounded and killed right away.
+  const sheetRef = useRef(sheet);
+  useEffect(() => { sheetRef.current = sheet; }, [sheet]);
+  useEffect(() => {
+    if (!loaded) return;
+    const flush = () => { if (document.visibilityState === 'hidden') store.set('sheet', sheetRef.current); };
+    const now = () => store.set('sheet', sheetRef.current);
+    document.addEventListener('visibilitychange', flush);
+    document.addEventListener('pause', now); // Capacitor: app sent to background
+    window.addEventListener('pagehide', now);
+    return () => {
+      document.removeEventListener('visibilitychange', flush);
+      document.removeEventListener('pause', now);
+      window.removeEventListener('pagehide', now);
+    };
+  }, [loaded]);
 
   useEffect(() => {
     document.documentElement.lang = lang;
@@ -84,7 +100,7 @@ export default function App() {
   };
 
   const storeSheet = (s: Sheet) => {
-    const saved = { ...s, name: s.name || s.title, updated: Date.now() };
+    const saved = { ...s, name: s.title.trim(), updated: Date.now() };
     setSheets((all) => [...all.filter((x) => x.id !== saved.id), saved]);
     setDirty(false);
     return saved;
@@ -93,6 +109,20 @@ export default function App() {
   const saveSheet = () => {
     setSheet(storeSheet(sheet));
     toast(t.saved);
+  };
+
+  const isSaved = sheets.some((x) => x.id === sheet.id);
+
+  // Starts another sheet with the same settings. The open one is kept: a saved sheet keeps its latest
+  // edits, and an unsaved one with text goes to My sheets rather than being thrown away.
+  const startSheet = (patch: Partial<Sheet>) => {
+    if (dirty && (isSaved || sheet.text.trim())) {
+      storeSheet(sheet);
+      if (!isSaved) toast(t.autoSaved);
+    }
+    const fresh = newSheet();
+    setSheet({ ...sheet, id: fresh.id, name: '', title: fresh.title, updated: Date.now(), ...patch });
+    setDirty(false);
   };
 
   const editSheet = (s: Sheet) => {
@@ -146,16 +176,27 @@ export default function App() {
             <LettersScreen
               progress={progress}
               onTrace={(i) => { setTarget({ ...target, letter: i, form: 'iso' }); setTab('practice'); }}
-              onSheet={(i) => openSheet(newSheet({ text: letterSheetText(LETTERS[i]), title: `حرف ${LETTERS[i].name}` }))}
+              onSheet={(i) => openSheet(newSheet({ text: letterSheetText(LETTERS[i]), title: t.letterSheetTitle(LETTERS[i].name, LETTERS[i].en), size: 'l' }))}
             />
           )}
-          {tab === 'sheet' && <WorksheetScreen sheet={sheet} setSheet={editSheet} onSave={saveSheet} toast={toast} />}
+          {tab === 'sheet' && <WorksheetScreen sheet={sheet} setSheet={editSheet} onSave={saveSheet} onNew={startSheet} saved={isSaved} dirty={dirty} toast={toast} />}
           {tab === 'saved' && (
             <SavedScreen
               sheets={sheets}
               onOpen={openSheet}
-              onDelete={(id) => setSheets((all) => all.filter((x) => x.id !== id))}
-              onDuplicate={(s) => setSheets((all) => [...all, { ...s, id: newSheet().id, name: (s.name || s.title) + ' (2)', updated: Date.now() }])}
+              onDelete={(id) => {
+                if (!window.confirm(t.confirmDelete)) return;
+                setSheets((all) => all.filter((x) => x.id !== id));
+                // Deleting the open sheet: its pending edits must not bring it back later.
+                if (id === sheet.id) setDirty(false);
+              }}
+              onDuplicate={(s) => setSheets((all) => {
+                const stem = (s.title || t.untitled).replace(/ \(\d+\)$/, '');
+                let n = 2;
+                while (all.some((x) => x.title === `${stem} (${n})`)) n++;
+                const title = `${stem} (${n})`;
+                return [...all, { ...s, id: newSheet().id, title, name: title, updated: Date.now() }];
+              })}
             />
           )}
         </main>

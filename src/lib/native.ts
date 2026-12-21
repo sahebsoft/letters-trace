@@ -58,6 +58,11 @@ export async function sharePdf(blob: Blob, filename: string, title: string): Pro
 export async function savePdf(blob: Blob, filename: string): Promise<ExportResult> {
   try {
     if (isNative) {
+      if (platform === 'android') {
+        // Android 10 and older ask for storage access; newer versions always answer "granted".
+        const p = await Filesystem.checkPermissions();
+        if (p.publicStorage !== 'granted' && (await Filesystem.requestPermissions()).publicStorage !== 'granted') throw new Error('denied');
+      }
       await Filesystem.writeFile({ path: `Letters Trace/${filename}`, data: await toBase64(blob), directory: Directory.Documents, recursive: true });
       return { ok: true, message: platform === 'ios' ? 'savedFiles' : 'savedDocuments' };
     }
@@ -65,7 +70,8 @@ export async function savePdf(blob: Blob, filename: string): Promise<ExportResul
     return { ok: true, message: 'downloaded' };
   } catch {
     // Some Android versions refuse the public Documents folder; the share sheet's "Save to…" always works.
-    return sharePdf(blob, filename, filename);
+    const r = await sharePdf(blob, filename, filename);
+    return r.ok ? { ok: true, message: 'saveViaShare' } : r;
   }
 }
 

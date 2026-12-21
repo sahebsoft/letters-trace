@@ -1,14 +1,15 @@
 import type { ReactNode } from 'react';
 
-export function Slider(p: { label: string; value: number; min: number; max: number; step?: number; onChange: (v: number) => void; fmt?: (v: number) => string }) {
+export function Stepper(p: { label: string; value: number; min: number; max: number; onChange: (v: number) => void }) {
   return (
-    <label className="field">
-      <span className="slider-row">
-        <span>{p.label}</span>
-        <output>{p.fmt ? p.fmt(p.value) : p.value}</output>
+    <div className="field stepper-row">
+      <span>{p.label}</span>
+      <span className="stepper" role="group" aria-label={p.label}>
+        <button type="button" aria-label="−" disabled={p.value <= p.min} onClick={() => p.onChange(Math.max(p.min, p.value - 1))}>−</button>
+        <output aria-live="polite">{p.value}</output>
+        <button type="button" aria-label="+" disabled={p.value >= p.max} onClick={() => p.onChange(Math.min(p.max, p.value + 1))}>+</button>
       </span>
-      <input type="range" min={p.min} max={p.max} step={p.step ?? 1} value={p.value} onChange={(e) => p.onChange(+e.target.value)} />
-    </label>
+    </div>
   );
 }
 
@@ -24,11 +25,11 @@ export function Toggle(p: { label: string; checked: boolean; onChange: (v: boole
   );
 }
 
-export function Seg<T extends string>(p: { value: T; options: { v: T; label: string }[]; onChange: (v: T) => void; label?: string }) {
+export function Seg<T extends string>(p: { value: T; options: { v: T; label: string; aria?: string }[]; onChange: (v: T) => void; label?: string }) {
   return (
     <div className="seg" role="group" aria-label={p.label}>
       {p.options.map((o) => (
-        <button key={o.v} type="button" aria-pressed={o.v === p.value} onClick={() => p.onChange(o.v)}>
+        <button key={o.v} type="button" aria-pressed={o.v === p.value} aria-label={o.aria} title={o.aria} onClick={() => p.onChange(o.v)}>
           {o.label}
         </button>
       ))}
@@ -42,6 +43,7 @@ export const Icon: Record<string, ReactNode> = {
   sheet: <svg viewBox="0 0 24 24">{path('M6 3h9l4 4v14H6zM15 3v4h4M9 12h7M9 16h5')}</svg>,
   practice: <svg viewBox="0 0 24 24">{path('M4 18c3-1 4-9 8-9s3 6 7 4M18 5l2 2-7 7-3 1 1-3z')}</svg>,
   letters: <svg viewBox="0 0 24 24">{path('M4 5h7v7H4zM13 5h7v7h-7zM4 14h7v6H4zM13 14h7v6h-7z')}</svg>,
+  plus: <svg viewBox="0 0 24 24">{path('M12 5v14M5 12h14')}</svg>,
   saved: <svg viewBox="0 0 24 24">{path('M6 3h12v18l-6-4-6 4z')}</svg>,
   pdf: <svg viewBox="0 0 24 24">{path('M12 4v11M7 10l5 5 5-5M5 20h14')}</svg>,
   share: <svg viewBox="0 0 24 24">{path('M12 15V4M8 8l4-4 4 4M5 12v8h14v-8')}</svg>,

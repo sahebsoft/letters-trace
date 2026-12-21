@@ -2,7 +2,9 @@ import type { ReactNode } from 'react';
 import { strokePath } from './trace';
 import type { Page, Prim } from './worksheet';
 
-const anchor = { right: 'start', left: 'end', center: 'middle' } as const; // text runs RTL
+// Arabic text runs right to left, so its "start" is the right edge; LTR text (page numbers) is the usual way round.
+const anchorRtl = { right: 'start', left: 'end', center: 'middle' } as const;
+const anchorLtr = { right: 'end', left: 'start', center: 'middle' } as const;
 
 function svgPrim(p: Prim, k: number): ReactNode {
   const paint = (q: { stroke?: string; fill?: string; w?: number; dash?: number[]; opacity?: number }) => ({
@@ -30,7 +32,7 @@ function svgPrim(p: Prim, k: number): ReactNode {
       );
     case 'text':
       return (
-        <text key={k} x={p.x} y={p.y} direction="rtl" textAnchor={anchor[p.align]}
+        <text key={k} x={p.x} y={p.y} direction={p.ltr ? 'ltr' : 'rtl'} textAnchor={(p.ltr ? anchorLtr : anchorRtl)[p.align]}
           style={{ fontFamily: p.font + ', serif', fontSize: p.size, fontWeight: p.weight }}
           className={p.stroke ? 'trace' : undefined} {...paint(p)}>
           {p.text}
@@ -39,9 +41,9 @@ function svgPrim(p: Prim, k: number): ReactNode {
   }
 }
 
-export function PageSvg({ page, className }: { page: Page; className?: string }) {
+export function PageSvg({ page, className, label }: { page: Page; className?: string; label?: string }) {
   return (
-    <svg viewBox={`0 0 ${page.w} ${page.h}`} className={className} role="img" aria-label="worksheet page">
+    <svg viewBox={`0 0 ${page.w} ${page.h}`} className={className} role="img" aria-label={label}>
       <rect width={page.w} height={page.h} fill="#fff" />
       {page.prims.map(svgPrim)}
     </svg>
@@ -84,7 +86,7 @@ function drawPrim(ctx: CanvasRenderingContext2D, p: Prim) {
     ctx.arc(p.cx, p.cy, p.r, 0, Math.PI * 2);
   } else if (p.t === 'text') {
     ctx.font = `${p.weight ?? 400} ${p.size}px ${p.font}, serif`;
-    ctx.direction = 'rtl';
+    ctx.direction = p.ltr ? 'ltr' : 'rtl';
     ctx.textAlign = p.align;
     if (p.fill) ctx.fillText(p.text, p.x, p.y);
     if (p.stroke) ctx.strokeText(p.text, p.x, p.y);

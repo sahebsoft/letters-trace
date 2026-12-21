@@ -6,6 +6,7 @@ import {
   type Path, type Reason, type Strictness,
 } from '../engine/practice';
 import { LETTERS, letterForms } from '../data/letters';
+import { SHEET_FONTS } from '../engine/worksheet';
 import { buzz, speak, store } from '../lib/native';
 import { useI18n } from '../lib/i18n';
 import { Icon, Seg, Stars, Toggle } from '../ui';
@@ -51,10 +52,10 @@ export function PracticeScreen({ target, setTarget, progress, setProgress }: {
   const inkRef = useRef<HTMLCanvasElement>(null);
   const fxRef = useRef<HTMLCanvasElement>(null);
   const [dims, setDims] = useState({ w: 0, h: 0 });
-  const [font, setFont] = useState<FontId>('naskh');
+  const [font, setFontState] = useState<FontId>('naskh');
   const [strict, setStrict] = useState<Strictness>('normal');
   const [trace, setTrace] = useState<Trace | null>(null);
-  const [showGuide, setShowGuide] = useState(true);
+  const [showGuide, setGuideState] = useState(true);
   const [game, setGame] = useState<Game>(fresh(0));
   const [result, setResult] = useState<{ stars: number; acc: number; msg: string } | null>(null);
   const ink = useRef<Pt[][]>([]);
@@ -69,8 +70,14 @@ export function PracticeScreen({ target, setTarget, progress, setProgress }: {
   const text = targetText(target);
   const forms = useMemo(() => letterForms(letter), [letter]);
 
-  useEffect(() => { store.get<Strictness>('strictness', 'normal').then(setStrict); }, []);
+  useEffect(() => {
+    store.get<Strictness>('strictness', 'normal').then(setStrict);
+    store.get<FontId>('practiceFont', 'naskh').then((f) => setFontState(PRACTICE_FONTS.includes(f) ? f : 'naskh'));
+    store.get<boolean>('practiceGuide', true).then(setGuideState);
+  }, []);
   const changeStrict = (s: Strictness) => { setStrict(s); store.set('strictness', s); };
+  const setFont = (f: FontId) => { setFontState(f); store.set('practiceFont', f); };
+  const setShowGuide = (v: boolean) => { setGuideState(v); store.set('practiceGuide', v); };
 
   // Board size follows the screen; the trace is recomputed for it.
   useLayoutEffect(() => {
@@ -364,7 +371,7 @@ export function PracticeScreen({ target, setTarget, progress, setProgress }: {
   const formOpts = [
     ...forms.map((f) => ({ v: f.key as FormKey, label: f.key === 'iso' ? t.formIso : f.key === 'ini' ? t.formIni : f.key === 'med' ? t.formMed : t.formFin })),
     { v: 'word' as FormKey, label: t.wholeWord },
-    { v: 'custom' as FormKey, label: '✎' },
+    { v: 'custom' as FormKey, label: '✎', aria: t.custom },
   ];
   const best = progress[progressKey(target)] ?? 0;
   const single = target.form !== 'word' && target.form !== 'custom';
@@ -493,7 +500,7 @@ export function PracticeScreen({ target, setTarget, progress, setProgress }: {
         )}
       </div>
 
-      <div className="meter" aria-label={t.progress}><div style={{ width: `${Math.round(meter * 100)}%` }} /></div>
+      <div className="meter" role="progressbar" aria-label={t.progress} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(meter * 100)}><div style={{ width: `${Math.round(meter * 100)}%` }} /></div>
       <div className={`note${game.bad ? ' bad' : ''}`} aria-live="assertive">{game.msg || '\u00a0'}</div>
 
       <div className="pr-row">
@@ -510,7 +517,7 @@ export function PracticeScreen({ target, setTarget, progress, setProgress }: {
         <div style={{ flex: 1, minWidth: 200 }}><Toggle label={t.showGuide} checked={showGuide} onChange={setShowGuide} /></div>
         <select value={font} onChange={(e) => setFont(e.target.value as FontId)} aria-label={t.font}
           style={{ border: '1px solid var(--line)', borderRadius: 10, padding: 8, background: 'var(--card)', fontSize: 16 }}>
-          {FONTS.map((f) => <option key={f.id} value={f.id}>{lang === 'ar' ? f.ar : f.en}</option>)}
+          {FONTS.filter((f) => PRACTICE_FONTS.includes(f.id)).map((f) => <option key={f.id} value={f.id}>{lang === 'ar' ? f.ar : f.en}</option>)}
         </select>
       </div>
       {single && trace && !guided && font !== 'naskh' && (
@@ -520,6 +527,9 @@ export function PracticeScreen({ target, setTarget, progress, setProgress }: {
     </div>
   );
 }
+
+// The typefaces whose letters trace cleanly (the same set as worksheets).
+const PRACTICE_FONTS: FontId[] = SHEET_FONTS;
 
 const STRINGS_AR_PRAISE = ['أحسنت', 'ممتاز', 'رائع', 'أحسنت يا بطل'];
 
