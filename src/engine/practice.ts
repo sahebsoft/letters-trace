@@ -167,3 +167,86 @@ export function score(q: number[], rejects: number) {
 export function targetsOf(trace: Trace, P: Params): Path[] {
   return trace.strokes.map((s) => makePath(s.pts, P.step));
 }
+
+// From memory: nothing but the start point is shown, so the ink is judged by its shape, not by its exact place.
+// Both curves are resampled evenly, the ink is moved and scaled onto the target (never rotated: a leaning letter
+// is a mistake), and the two are matched in order, which makes the direction of writing count as well.
+
+const SHAPE_N = 48;
+
+function evenly(pts: Pt[], n: number): Pt[] {
+  const len = inkLen(pts);
+  if (!len) return Array.from({ length: n }, () => pts[0]);
+  const out: Pt[] = [];
+  let i = 1, at = 0;
+  for (let k = 0; k < n; k++) {
+    const want = (len * k) / (n - 1);
+    while (i < pts.length - 1 && at + dist(pts[i], pts[i - 1]) < want) at += dist(pts[i], pts[i - 1]), i++;
+    const seg = dist(pts[i], pts[i - 1]) || 1, f = Math.min(1, Math.max(0, (want - at) / seg));
+    out.push([pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * f, pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * f]);
+  }
+  return out;
+}
+
+const centred = (p: Pt[]): Pt[] => {
+  const c = p.reduce<Pt>((a, [x, y]) => [a[0] + x / p.length, a[1] + y / p.length], [0, 0]);
+  return p.map(([x, y]) => [x - c[0], y - c[1]]);
+};
+
+/** Mean distance between two equally sampled curves, letting each run a little ahead of the other. */
+function curveDist(a: Pt[], b: Pt[]): { mean: number; per: number[] } {
+  const n = a.length, band = Math.ceil(n * 0.15);
+  const D = Array.from({ length: n }, () => new Float64Array(n).fill(Infinity));
+  for (let i = 0; i < n; i++)
+    for (let j = Math.max(0, i - band); j <= Math.min(n - 1, i + band); j++) {
+      const prev = i || j ? Math.min(i ? D[i - 1][j] : Infinity, j ? D[i][j - 1] : Infinity, i && j ? D[i - 1][j - 1] : Infinity) : 0;
+      D[i][j] = prev + dist(a[i], b[j]);
+    }
+  const per = new Array<number>(n).fill(Infinity);
+  let i = n - 1, j = n - 1, steps = 0;
+  for (;;) {
+    per[i] = Math.min(per[i], dist(a[i], b[j]));
+    steps++;
+    if (!i && !j) break;
+    const d = i && j ? D[i - 1][j - 1] : Infinity, u = i ? D[i - 1][j] : Infinity, l = j ? D[i][j - 1] : Infinity;
+    if (d <= u && d <= l) i--, j--;
+    else if (u <= l) i--;
+    else j--;
+  }
+  return { mean: D[n - 1][n - 1] / steps, per };
+}
+
+const span = (p: Pt[]) => {
+  const xs = p.map((q) => q[0]), ys = p.map((q) => q[1]);
+  return Math.hypot(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+};
+
+/** How far the ink's shape is from the target's, as a share of the target's size (0 = identical).
+ *  `minSize` keeps tiny strokes (the sign inside ك) from being judged by the normal shake of a hand. */
+export function shapeError(target: Pt[], ink: Pt[], minSize = 0): { err: number; per: number[]; scale: number } {
+  const a = centred(evenly(target, SHAPE_N)), b = centred(evenly(ink, SHAPE_N));
+  let ab = 0, bb = 0;
+  for (let i = 0; i < SHAPE_N; i++) { ab += a[i][0] * b[i][0] + a[i][1] * b[i][1]; bb += b[i][0] ** 2 + b[i][1] ** 2; }
+  const scale = Math.min(2, Math.max(0.55, bb ? ab / bb : 1));
+  const { mean, per } = curveDist(a, b.map(([x, y]) => [x * scale, y * scale]));
+  const s = Math.max(span(target), minSize) || 1;
+  return { err: mean / s, per: per.map((d) => d / s), scale };
+}
+
+/** Largest shape error that still counts as the right stroke. Careful children land around 0.03, sloppy ones 0.08. */
+export const SHAPE_MAX: Record<Strictness, number> = { easy: 0.11, normal: 0.09, strict: 0.07 };
+
+/** Judges one whole stroke written from memory. It must begin near the start dot and be written in one go. */
+export function memoryStroke(t: Path, ink: Pt[], fs: number, strict: Strictness): StrokeResult {
+  if (inkLen(ink) < Math.max(fs * 0.08, t.len * 0.4)) return { ok: false, reason: 'short', q: [] };
+  const max = SHAPE_MAX[strict];
+  const near = dist(ink[0], t.pts[0]) <= fs * 0.3;
+  const { err, per } = shapeError(t.pts, ink, fs * 0.35);
+  if (near && err <= max) {
+    // Full marks up to a third of the limit, then down to about 40% at the limit.
+    const q = per.map((e) => Math.max(0, 1 - Math.max(0, e - max / 3) / (max * 1.1)));
+    return { ok: true, to: t.pts.length - 1, done: true, q };
+  }
+  if (shapeError(t.pts, [...ink].reverse(), fs * 0.35).err <= max) return { ok: false, reason: 'direction', q: [] };
+  return { ok: false, reason: near ? 'offline' : 'start', q: [] };
+}

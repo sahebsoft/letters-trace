@@ -12,14 +12,20 @@ function Thumb({ sheet }: { sheet: Sheet }) {
   return pages[0] ? <PageSvg page={pages[0]} className="page-svg" /> : null;
 }
 
-export function SavedScreen({ sheets, onOpen, onDelete, onDuplicate }: {
+export function SavedScreen({ sheets, onOpen, onDelete, onDuplicate, onCreate }: {
   sheets: Sheet[];
   onOpen: (s: Sheet) => void;
   onDelete: (id: string) => void;
   onDuplicate: (s: Sheet) => void;
+  onCreate: () => void;
 }) {
   const { t, lang } = useI18n();
-  if (!sheets.length) return <div className="empty">{t.noSheets}</div>;
+  if (!sheets.length) return (
+    <div className="empty">
+      <p>{t.noSheets}</p>
+      <button className="btn primary" onClick={onCreate}>{Icon.plus}{t.createSheet}</button>
+    </div>
+  );
   const fmt = new Intl.DateTimeFormat(lang === 'ar' ? 'ar' : 'en', { dateStyle: 'medium', timeStyle: 'short' });
   return (
     <div className="saved">

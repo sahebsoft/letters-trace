@@ -3,9 +3,10 @@ import { I18n, STRINGS, type Lang } from './lib/i18n';
 import { isNative, store } from './lib/native';
 import { newSheet, normalizeSheet, type Sheet } from './engine/worksheet';
 import { LETTERS } from './data/letters';
-import { letterSheetText } from './data/templates';
+import { formsRow, letterSheetText } from './data/templates';
 import { WorksheetScreen } from './screens/WorksheetScreen';
-import { PracticeScreen, type Progress, type Target } from './screens/PracticeScreen';
+import { PracticeScreen } from './screens/PracticeScreen';
+import { addActivity, normalizeTarget, type Activity, type Progress, type Target } from './engine/lesson';
 import { LettersScreen } from './screens/LettersScreen';
 import { SavedScreen } from './screens/SavedScreen';
 import { Icon } from './ui';
@@ -17,13 +18,14 @@ interface BeforeInstallPromptEvent extends Event { prompt: () => Promise<void> }
 export default function App() {
   const [loaded, setLoaded] = useState(false);
   const [lang, setLang] = useState<Lang>(() => (navigator.language.startsWith('ar') ? 'ar' : 'en'));
-  const [tab, setTab] = useState<Tab>('practice');
+  const [tab, setTab] = useState<Tab>('letters');
   const [sheet, setSheet] = useState<Sheet>(() => newSheet());
   const [sheets, setSheets] = useState<Sheet[]>([]);
   // True once the open worksheet has edits that aren't in My sheets yet.
   const [dirty, setDirty] = useState(false);
   const [progress, setProgress] = useState<Progress>({});
-  const [target, setTarget] = useState<Target>({ letter: 1, form: 'iso', custom: '' });
+  const [target, setTarget] = useState<Target>(() => normalizeTarget(null));
+  const [activity, setActivity] = useState<Activity>({});
   const [toastMsg, setToastMsg] = useState('');
   const [installEvt, setInstallEvt] = useState<BeforeInstallPromptEvent | null>(null);
   const toastTimer = useRef(0);
@@ -32,24 +34,26 @@ export default function App() {
   // Restore everything once, then persist on change.
   useEffect(() => {
     (async () => {
-      const [l, sh, all, pr, tg, tb, dt] = await Promise.all([
+      const [l, sh, all, pr, tg, tb, dt, ac] = await Promise.all([
         store.get<Lang | null>('lang', null), store.get<unknown>('sheet', null), store.get<unknown[]>('sheets', []),
-        store.get<Progress>('progress', {}), store.get<Target | null>('target', null), store.get<Tab | null>('tab', null),
-        store.get<boolean>('sheetDirty', false),
+        store.get<Progress>('progress', {}), store.get<unknown>('target', null), store.get<Tab | null>('tab', null),
+        store.get<boolean>('sheetDirty', false), store.get<Activity>('activity', {}),
       ]);
       if (l) setLang(l);
       if (sh) setSheet(normalizeSheet(sh));
       setDirty(dt);
       setSheets(Array.isArray(all) ? all.map(normalizeSheet) : []);
       setProgress(pr);
-      if (tg) setTarget(tg);
-      if (tb) setTab(tb);
+      if (tg) setTarget(normalizeTarget(tg));
+      if (tb && ['letters', 'practice', 'sheet', 'saved'].includes(tb)) setTab(tb);
+      setActivity(ac);
       setLoaded(true);
     })();
   }, []);
   useEffect(() => { if (loaded) store.set('lang', lang); }, [lang, loaded]);
   useEffect(() => { if (loaded) store.set('sheets', sheets); }, [sheets, loaded]);
   useEffect(() => { if (loaded) store.set('progress', progress); }, [progress, loaded]);
+  useEffect(() => { if (loaded) store.set('activity', activity); }, [activity, loaded]);
   useEffect(() => { if (loaded) store.set('target', target); }, [target, loaded]);
   useEffect(() => { if (loaded) store.set('tab', tab); }, [tab, loaded]);
   useEffect(() => { if (loaded) store.set('sheetDirty', dirty); }, [dirty, loaded]);
@@ -146,8 +150,8 @@ export default function App() {
   };
 
   const tabs: { id: Tab; label: string; icon: React.ReactNode }[] = [
-    { id: 'practice', label: t.tabPractice, icon: Icon.practice },
     { id: 'letters', label: t.tabLetters, icon: Icon.letters },
+    { id: 'practice', label: t.tabPractice, icon: Icon.practice },
     { id: 'sheet', label: t.tabSheet, icon: Icon.sheet },
     { id: 'saved', label: t.tabSaved, icon: Icon.saved },
   ];
@@ -171,11 +175,18 @@ export default function App() {
           ))}
         </nav>
         <main className="main">
-          {tab === 'practice' && <PracticeScreen target={target} setTarget={setTarget} progress={progress} setProgress={setProgress} />}
+          {tab === 'practice' && <PracticeScreen target={target} setTarget={setTarget} progress={progress} toast={toast}
+            onDone={(key, stars) => {
+              if (key) setProgress((p) => ((p[key] ?? 0) < stars ? { ...p, [key]: stars } : p));
+              setActivity((a) => addActivity(a));
+            }} />}
           {tab === 'letters' && (
             <LettersScreen
               progress={progress}
-              onTrace={(i) => { setTarget({ ...target, letter: i, form: 'iso' }); setTab('practice'); }}
+              activity={activity}
+              target={target}
+              onStart={(tg) => { setTarget(tg); setTab('practice'); }}
+              onReviewSheet={(ls) => openSheet(newSheet({ text: ls.map((i) => formsRow(LETTERS[i])).join('\n'), title: t.reviewSheetTitle, size: 'm' }))}
               onSheet={(i) => openSheet(newSheet({ text: letterSheetText(LETTERS[i]), title: t.letterSheetTitle(LETTERS[i].name, LETTERS[i].en), size: 'l' }))}
             />
           )}
@@ -184,6 +195,7 @@ export default function App() {
             <SavedScreen
               sheets={sheets}
               onOpen={openSheet}
+              onCreate={() => setTab('sheet')}
               onDelete={(id) => {
                 if (!window.confirm(t.confirmDelete)) return;
                 setSheets((all) => all.filter((x) => x.id !== id));

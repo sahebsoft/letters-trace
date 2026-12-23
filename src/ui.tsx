@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 
 export function Stepper(p: { label: string; value: number; min: number; max: number; onChange: (v: number) => void }) {
   return (
@@ -37,6 +37,31 @@ export function Seg<T extends string>(p: { value: T; options: { v: T; label: str
   );
 }
 
+/** Bottom sheet on phones, centred dialog on larger screens. Closes on Escape or a tap outside. */
+export function Modal(p: { title: ReactNode; label: string; closeLabel: string; onClose: () => void; children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  const close = useRef(p.onClose);
+  useEffect(() => { close.current = p.onClose; });
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    box.current?.focus();
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close.current(); };
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('keydown', onKey); before?.focus?.(); };
+  }, []);
+  return (
+    <div className="modal-bg" onClick={p.onClose}>
+      <div ref={box} className="modal" tabIndex={-1} role="dialog" aria-modal="true" aria-label={p.label} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <div>{p.title}</div>
+          <button className="icon-btn" onClick={p.onClose} aria-label={p.closeLabel}>{Icon.close}</button>
+        </div>
+        {p.children}
+      </div>
+    </div>
+  );
+}
+
 const path = (d: string) => <path d={d} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />;
 
 export const Icon: Record<string, ReactNode> = {
@@ -58,6 +83,8 @@ export const Icon: Record<string, ReactNode> = {
   globe: <svg viewBox="0 0 24 24">{path('M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18')}</svg>,
   install: <svg viewBox="0 0 24 24">{path('M12 3v12M7 10l5 5 5-5M4 19h16')}</svg>,
   close: <svg viewBox="0 0 24 24">{path('M6 6l12 12M18 6L6 18')}</svg>,
+  gear: <svg viewBox="0 0 24 24">{path('M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM9 14.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z')}</svg>,
+  check: <svg viewBox="0 0 24 24">{path('M5 12.5l4.5 4.5L19 7.5')}</svg>,
   copy: <svg viewBox="0 0 24 24">{path('M8 8h11v12H8zM5 16V4h11')}</svg>,
   eye: <svg viewBox="0 0 24 24">{path('M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z')}</svg>,
 };

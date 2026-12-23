@@ -4,7 +4,8 @@ import { HARAKAT, LETTERS, letterForms, type Letter } from './letters';
 
 const chunk = <T,>(a: T[], n: number) => Array.from({ length: Math.ceil(a.length / n) }, (_, i) => a.slice(i * n, i * n + n));
 
-export const letterSheetText = (l: Letter) => `${letterForms(l).map((f) => f.text).join('  ')}\n${l.word}`;
+export const formsRow = (l: Letter) => letterForms(l).map((f) => f.text).join('  ');
+export const letterSheetText = (l: Letter) => `${formsRow(l)}\n${l.word}`;
 
 export function templates(t: Strings): { label: string; patch: Partial<Sheet> }[] {
   return [

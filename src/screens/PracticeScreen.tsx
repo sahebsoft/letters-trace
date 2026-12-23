@@ -1,20 +1,36 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { FONTS, fontFamily, type FontId } from '../engine/fonts';
-import { getTrace, pointAt, rowBase, strokePath, type Pt, type Trace } from '../engine/trace';
+import { getTrace, pointAt, strokePath, type Pt, type Trace } from '../engine/trace';
 import {
-  followStroke, freeStroke, hitDot, isTap, params, quality, score, targetsOf,
+  followStroke, freeStroke, hitDot, isTap, memoryStroke, params, quality, score, targetsOf,
   type Path, type Reason, type Strictness,
 } from '../engine/practice';
 import { LETTERS, letterForms } from '../data/letters';
 import { SHEET_FONTS } from '../engine/worksheet';
-import { buzz, speak, store } from '../lib/native';
+import { lessonSteps, nextTarget, progressKey, stepKey, type FormKey, type Progress, type Target } from '../engine/lesson';
+import { buzz, canSpeakArabic, speak, store } from '../lib/native';
+import { play, setSound, soundOn } from '../lib/sound';
 import { useI18n } from '../lib/i18n';
-import { Icon, Seg, Stars, Toggle } from '../ui';
+import { Icon, Modal, Seg, Stars, Toggle } from '../ui';
 
-export type FormKey = 'iso' | 'ini' | 'med' | 'fin' | 'word' | 'custom';
-export interface Target { letter: number; form: FormKey; custom: string }
-export type Progress = Record<string, number>;
-export const progressKey = (tg: Target) => (tg.form === 'custom' ? '' : `${LETTERS[tg.letter].ch}:${tg.form}`);
+// Letters are traced at one size and scaled up to fill the board: sharp at any size, and equally fast on every phone.
+const TRACE_SIZE = 160, TRACE_WIDTH = 2400;
+
+/** The trace scaled so the writing fills a w × h board. */
+function fitTrace(tr: Trace, w: number, h: number): Trace {
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  const add = (x: number, y: number, r: number) => { x0 = Math.min(x0, x - r); x1 = Math.max(x1, x + r); y0 = Math.min(y0, y - r); y1 = Math.max(y1, y + r); };
+  for (const s of tr.strokes) for (const [x, y] of s.pts) add(x, y, 0);
+  for (const d of tr.dots) add(d.cx, d.cy, d.r);
+  if (!isFinite(x0)) return tr;
+  const k = Math.min((w * 0.78) / Math.max(1, x1 - x0), (h * 0.72) / Math.max(1, y1 - y0), (h * 1.15) / tr.fs);
+  return {
+    ...tr,
+    fs: tr.fs * k, width: tr.width * k, height: tr.height * k, base: tr.base * k,
+    strokes: tr.strokes.map((s) => ({ ...s, pts: s.pts.map(([x, y]) => [x * k, y * k] as Pt) })),
+    dots: tr.dots.map((d) => ({ cx: d.cx * k, cy: d.cy * k, r: d.r * k })),
+  };
+}
 
 function targetText(tg: Target) {
   const l = LETTERS[tg.letter];
@@ -41,11 +57,12 @@ interface Snap { g: Game; ink: number; q: number; cov: Uint8Array[] }
 
 const INK = '#2f5d8a', GOOD = '#2e8b57', BAD = '#d43b2f', ACCENT = '#b4532a';
 
-export function PracticeScreen({ target, setTarget, progress, setProgress }: {
+export function PracticeScreen({ target, setTarget, progress, onDone, toast }: {
   target: Target;
   setTarget: (t: Target) => void;
   progress: Progress;
-  setProgress: (p: Progress) => void;
+  onDone: (key: string, stars: number) => void;
+  toast: (m: string) => void;
 }) {
   const { t, lang } = useI18n();
   const boxRef = useRef<HTMLDivElement>(null);
@@ -54,7 +71,9 @@ export function PracticeScreen({ target, setTarget, progress, setProgress }: {
   const [dims, setDims] = useState({ w: 0, h: 0 });
   const [font, setFontState] = useState<FontId>('naskh');
   const [strict, setStrict] = useState<Strictness>('normal');
-  const [trace, setTrace] = useState<Trace | null>(null);
+  const [raw, setRaw] = useState<{ text: string; trace: Trace } | null>(null);
+  const [settings, setSettings] = useState(false);
+  const [sound, setSoundState] = useState(soundOn);
   const [showGuide, setGuideState] = useState(true);
   const [game, setGame] = useState<Game>(fresh(0));
   const [result, setResult] = useState<{ stars: number; acc: number; msg: string } | null>(null);
@@ -84,38 +103,42 @@ export function PracticeScreen({ target, setTarget, progress, setProgress }: {
     const el = boxRef.current!;
     const ro = new ResizeObserver(() => {
       const w = el.clientWidth;
-      const h = Math.round(Math.min(w * 0.66, window.innerHeight * 0.52, 560));
+      const h = Math.round(Math.max(190, Math.min(w * 0.94, (el.closest('main')?.clientHeight ?? window.innerHeight) - 328, 560)));
       setDims((d) => (d.w === w && d.h === h ? d : { w, h }));
     });
     ro.observe(el);
+    const main = el.closest('main');
+    if (main) ro.observe(main);
     return () => ro.disconnect();
   }, []);
 
-  const size = Math.max(30, Math.round(dims.h / 1.6));
   useEffect(() => {
-    if (!dims.w) return;
     let live = true;
-    getTrace(text, fontFamily(font), size, dims.w).then((tr) => live && setTrace(tr));
+    getTrace(text, fontFamily(font), TRACE_SIZE, TRACE_WIDTH).then((tr) => live && setRaw({ text, trace: tr }));
     return () => { live = false; };
-  }, [text, font, size, dims.w]);
+  }, [text, font]);
+  // While a new letter is being traced the old one must not be shown under the new title.
+  const trace = useMemo(() => (raw && raw.text === text && dims.w ? fitTrace(raw.trace, dims.w, dims.h) : null), [raw, text, dims]);
 
-  const fs = trace?.fs ?? size;
+  const fs = trace?.fs ?? 100;
   const P = useMemo(() => params(fs, strict), [fs, strict]);
   const targets: Path[] = useMemo(() => (trace ? targetsOf(trace, P) : []), [trace, P]);
   const guided = !!trace?.guided;
+  const memory = !!target.memory && guided;
   const n = targets.length;
-  const inkW = Math.max(6, fs * 0.07);
+  const inkW = Math.min(24, Math.max(6, fs * 0.07));
+  const startR = Math.min(20, Math.max(11, fs * 0.07));
   const totalLen = useMemo(() => targets.reduce((a, p) => a + p.len, 0), [targets]);
 
   // Centre the glyph on the board; everything below works in trace coordinates shifted by `off`.
   const off = useMemo(() => {
     if (!trace) return { dx: 0, dy: 0 };
-    let x0 = Infinity, x1 = -Infinity;
-    for (const s of trace.strokes) for (const [x] of s.pts) { if (x < x0) x0 = x; if (x > x1) x1 = x; }
-    for (const d of trace.dots) { x0 = Math.min(x0, d.cx - d.r); x1 = Math.max(x1, d.cx + d.r); }
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const s of trace.strokes) for (const [x, y] of s.pts) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+    for (const d of trace.dots) { x0 = Math.min(x0, d.cx - d.r); x1 = Math.max(x1, d.cx + d.r); y0 = Math.min(y0, d.cy - d.r); y1 = Math.max(y1, d.cy + d.r); }
     if (!isFinite(x0)) return { dx: 0, dy: 0 };
-    return { dx: Math.round(dims.w / 2 - (x0 + x1) / 2), dy: Math.round(dims.h / 2 - 1.1 * size) };
-  }, [trace, dims.w, dims.h, size]);
+    return { dx: Math.round(dims.w / 2 - (x0 + x1) / 2), dy: Math.round(dims.h / 2 - (y0 + y1) / 2) };
+  }, [trace, dims.w, dims.h]);
 
   const paintInk = useCallback(() => {
     const c = inkRef.current;
@@ -166,8 +189,8 @@ export function PracticeScreen({ target, setTarget, progress, setProgress }: {
     paintInk();
   }, [targets, trace, paintInk]);
 
-  // New target, size, font or strictness → fresh board.
-  useEffect(() => { reset(); }, [reset]);
+  // New target, size, font, mode or strictness → fresh board.
+  useEffect(() => { reset(); }, [reset, memory]);
 
   useLayoutEffect(() => {
     const dpr = window.devicePixelRatio || 1;
@@ -233,19 +256,32 @@ export function PracticeScreen({ target, setTarget, progress, setProgress }: {
     requestAnimationFrame(frame);
   }, [trace, n, fs, inkW, off, dims]);
 
-  const reasonText = (r: Reason) => ({
+  // A step that hasn't been done yet starts by showing how it's written; touching the board stops it.
+  const key = progressKey({ ...target, memory: !!target.memory && (!trace || guided) });
+  const isNew = !!key && !progress[key] && !memory && guided;
+  const showRef = useRef(showMe);
+  useEffect(() => { showRef.current = showMe; }, [showMe]);
+  useEffect(() => {
+    if (!isNew || !trace) return;
+    const id = setTimeout(() => { if (!ink.current.length && !drawing.current) showRef.current(); }, 600);
+    return () => clearTimeout(id);
+  }, [isNew, trace]);
+
+  const reasonText = (r: Reason) => (memory ? {
+    start: t.rStartMem, direction: t.rDirectionMem, offline: t.rShapeMem, short: t.rShortMem, dotsLast: t.rDotsLast, dotsMissed: t.memoryDots,
+  } : {
     start: t.rStart, direction: t.rDirection, offline: t.rOffline, short: t.rShort, dotsLast: t.rDotsLast, dotsMissed: t.rDotsMissed,
   })[r];
 
   const complete = (g: Game) => {
     const { acc, stars } = score(q.current, g.rejects);
-    const msg = stars >= 2 ? t.great[Math.floor(Math.random() * t.great.length)] : t.good;
+    const msg = stars >= 2 ? t.great[Math.floor(Math.random() * t.great.length)] : memory ? t.goodMemory : t.good;
     setResult({ stars, acc, msg });
     buzz('success');
+    play('win');
     if (stars >= 2) speak(STRINGS_AR_PRAISE[Math.floor(Math.random() * STRINGS_AR_PRAISE.length)]);
     confetti(fxRef.current, dims.w, dims.h, off);
-    const key = progressKey(target);
-    if (key && (progress[key] ?? 0) < stars) setProgress({ ...progress, [key]: stars });
+    onDone(key, stars);
   };
 
   /** Judge a finished user stroke and move the game on. */
@@ -261,7 +297,8 @@ export function PracticeScreen({ target, setTarget, progress, setProgress }: {
       g.bad = true;
       flash.current = { pts, t0: performance.now() };
       buzz();
-      if (guided && g.cur < n && g.fails >= 3) {
+      play('oops');
+      if (guided && g.cur < n && g.fails >= (memory ? 2 : 3)) {
         g.fails = 0;
         g.msg = t.watchHow;
         showMe(g.cur, g.cur + 1);
@@ -269,7 +306,9 @@ export function PracticeScreen({ target, setTarget, progress, setProgress }: {
     };
     const dotsLeft = () => g.dots.some((d) => !d);
     const tap = isTap(pts, P);
-    const di = tap ? hitDot(trace.dots, g.dots, pts, P) : -1;
+    // From memory the dots aren't shown, so they may sit further from their exact place.
+    const DP = memory ? { ...P, tol: Math.max(P.tol, fs * 0.18) } : P;
+    const di = tap ? hitDot(trace.dots, g.dots, pts, DP) : -1;
     const bodyDone = guided ? g.cur >= n : g.coverage >= 0.9;
 
     if (di >= 0 && (bodyDone || !guided)) {
@@ -277,24 +316,27 @@ export function PracticeScreen({ target, setTarget, progress, setProgress }: {
       g.dots[di] = true;
       const d = trace.dots[di];
       const c = pts.reduce<Pt>((a, p) => [a[0] + p[0] / pts.length, a[1] + p[1] / pts.length], [0, 0]);
-      q.current.push(quality(Math.max(0, Math.hypot(c[0] - d.cx, c[1] - d.cy) - d.r * 0.6), P.tol));
+      q.current.push(quality(Math.max(0, Math.hypot(c[0] - d.cx, c[1] - d.cy) - d.r * 0.6), DP.tol));
+      play('stroke');
     } else if (di >= 0) {
       reject('dotsLast');
     } else if (guided && bodyDone) {
       if (dotsLeft()) reject('dotsMissed');
     } else if (guided) {
-      const r = followStroke(targets[g.cur], g.prog, pts, P);
+      const r = memory ? memoryStroke(targets[g.cur], pts, fs, strict) : followStroke(targets[g.cur], g.prog, pts, P);
       if (r.ok) {
         accept();
         q.current.push(...r.q);
         g.fails = 0;
-        if (r.done) { g.cur++; g.prog = 0; buzz(); }
+        if (r.done) { g.cur++; g.prog = 0; buzz(); play('stroke'); }
         else { g.prog = r.to; g.msg = t.continueHint; }
-        if (g.cur >= n && dotsLeft()) g.msg = t.nowDots;
+        
       } else reject(r.reason);
-    } else if (!tap) {
-      // Free mode (a tap off the dots does nothing here).
+    } else {
+      // Free mode. Small marks (sukun, hamza, shadda) are written with movements as short as a tap,
+      // so a tap counts when it lands on the writing; elsewhere it is ignored rather than marked wrong.
       const r = freeStroke(targets, pts, P);
+      if (tap && !(r.ok && r.covered.some(([si, j]) => !cov.current[si][j]))) return paintInk();
       if (r.ok) {
         accept();
         q.current.push(...r.q);
@@ -303,7 +345,6 @@ export function PracticeScreen({ target, setTarget, progress, setProgress }: {
         for (const c of cov.current) { all += c.length; for (const v of c) hit += v; }
         g.coverage = all ? hit / all : 1;
         if (g.coverage < 0.9) g.msg = t.keepGoing;
-        else if (dotsLeft()) g.msg = t.nowDots;
       } else reject('offline');
     }
     setGame(g);
@@ -316,9 +357,9 @@ export function PracticeScreen({ target, setTarget, progress, setProgress }: {
   useEffect(() => {
     if (!import.meta.env.DEV) return;
     (window as unknown as { __practice: unknown }).__practice = {
-      off, guided, tol: P.tol, fs, strokes: targets.map((p) => p.pts), dots: trace?.dots ?? [],
+      off, guided, memory, tol: P.tol, fs, strokes: targets.map((p) => p.pts), dots: trace?.dots ?? [],
     };
-  }, [off, guided, P, fs, targets, trace]);
+  }, [off, guided, memory, P, fs, targets, trace]);
 
   const pos = (ev: { clientX: number; clientY: number }) => {
     const r = boxRef.current!.getBoundingClientRect();
@@ -358,22 +399,33 @@ export function PracticeScreen({ target, setTarget, progress, setProgress }: {
   const go = (d: number) => {
     const i = (target.letter + d + LETTERS.length) % LETTERS.length;
     const l = LETTERS[i];
-    const form = !l.connects && (target.form === 'ini' || target.form === 'med') ? 'iso' : target.form;
-    setTarget({ ...target, letter: i, form });
+    setTarget({ ...target, letter: i, ...lessonSteps(l)[0] });
     speak(l.name);
     buzz();
   };
 
-  const say = () => speak(target.form === 'word' || target.form === 'custom' ? text : letter.name);
+  const next = () => {
+    const tg = nextTarget(target);
+    setTarget(tg);
+    if (tg.letter !== target.letter) speak(LETTERS[tg.letter].name);
+    else if (tg.form === 'word') speak(letter.word);
+  };
 
-  const base = rowBase(size);
+  const say = async () => {
+    speak(target.form === 'word' || target.form === 'custom' ? text : letter.name);
+    if (!(await canSpeakArabic())) toast(t.noVoice);
+  };
+
+  const base = trace?.base ?? 0;
   const W = dims.w, H = dims.h;
   const formOpts = [
     ...forms.map((f) => ({ v: f.key as FormKey, label: f.key === 'iso' ? t.formIso : f.key === 'ini' ? t.formIni : f.key === 'med' ? t.formMed : t.formFin })),
     { v: 'word' as FormKey, label: t.wholeWord },
     { v: 'custom' as FormKey, label: '✎', aria: t.custom },
   ];
-  const best = progress[progressKey(target)] ?? 0;
+  const steps = lessonSteps(letter);
+  const stepAt = steps.findIndex((s) => s.form === target.form && s.memory === !!target.memory);
+  const lastStep = stepAt === steps.length - 1;
   const single = target.form !== 'word' && target.form !== 'custom';
   const bodyDone = guided ? game.cur >= n : game.coverage >= 0.9;
   const dotPhase = bodyDone && game.dots.some((d) => !d);
@@ -385,6 +437,9 @@ export function PracticeScreen({ target, setTarget, progress, setProgress }: {
     : Math.min(1, game.coverage / 0.9);
   const meter = nd ? bodyFrac * 0.85 + (game.dots.filter(Boolean).length / nd) * 0.15 : bodyFrac;
 
+  // From memory only the start dot shows, until the letter is finished and can be compared with the model.
+  const hide = memory && !result;
+  const dotsShown = !hide || (dotPhase && game.fails >= 2);
   const curPath = guided && game.cur < n ? targets[game.cur] : null;
   const startPt = curPath ? curPath.pts[game.prog] : null;
   const lane = P.tol * 2;
@@ -397,7 +452,8 @@ export function PracticeScreen({ target, setTarget, progress, setProgress }: {
   const chev = fs * 0.045;
 
   const status = !trace ? '\u00a0'
-    : guided ? (game.cur < n ? t.strokeOf.replace('{i}', String(game.cur + 1)).replace('{n}', String(n)) : dotPhase ? t.nowDots : '\u00a0')
+    : memory && dotPhase ? t.memoryDots
+    : guided ? (game.cur < n ? n === 1 ? t.traceHint : t.strokeOf.replace('{i}', String(game.cur + 1)).replace('{n}', String(n)) : dotPhase ? t.nowDots : '\u00a0')
     : t.freeHint;
 
   return (
@@ -405,23 +461,33 @@ export function PracticeScreen({ target, setTarget, progress, setProgress }: {
       <div className="pr-top">
         <button className="icon-btn" onClick={() => go(-1)} aria-label={t.prev}>{lang === 'ar' ? Icon.prev : Icon.next}</button>
         <div className="pr-title">
-          {target.form === 'custom' ? t.custom : `${letter.name} · ${letter.en}`}
-          <small>{target.form === 'word' ? `${letter.emoji} ${letter.word}` : guided ? t.practiceHint : t.freeHint}</small>
+          {target.form === 'custom' ? t.custom : target.form === 'word' ? `${letter.emoji} ${letter.word}` : `${letter.name} · ${letter.en}`}
+          {stepAt >= 0 && (
+            <span className="steps" role="img" aria-label={t.stepOf(stepAt + 1, steps.length)}>
+              {steps.map((s, i) => <i key={i} className={`${progress[stepKey(letter.ch, s)] ? 'done' : ''}${i === stepAt ? ' cur' : ''}`} />)}
+            </span>
+          )}
         </div>
         <button className="icon-btn" onClick={() => go(1)} aria-label={t.next}>{lang === 'ar' ? Icon.next : Icon.prev}</button>
+        <button className="icon-btn" onClick={() => setSettings(true)} aria-label={t.settings} title={t.settings}>{Icon.gear}</button>
       </div>
 
-      <div style={{ width: '100%', maxWidth: 560 }}>
-        <Seg<FormKey> value={target.form} options={formOpts} onChange={(form) => setTarget({ ...target, form })} label={t.form} />
+      <div className="pr-wide">
+        <Seg<FormKey> value={target.form} options={formOpts} onChange={(form) => setTarget({ ...target, form, memory: false })} label={t.form} />
       </div>
+      {single && (!trace || guided) && (
+        <div className="pr-wide">
+          <Seg<'trace' | 'mem'> value={target.memory ? 'mem' : 'trace'} onChange={(v) => setTarget({ ...target, memory: v === 'mem' })} label={t.mode}
+            options={[{ v: 'trace', label: t.modeTrace }, { v: 'mem', label: t.modeMemory }]} />
+        </div>
+      )}
       {target.form === 'custom' && (
-        <input type="text" dir="rtl" className="field" placeholder={letter.word} value={target.custom}
-          onChange={(e) => setTarget({ ...target, custom: e.target.value })}
-          style={{ width: '100%', maxWidth: 560, border: '1px solid var(--line)', borderRadius: 10, padding: 10, fontSize: 20, fontFamily: "'Noto Naskh Arabic', serif", background: 'var(--card)' }} />
+        <input type="text" dir="rtl" className="pr-wide pr-custom" placeholder={letter.word} value={target.custom} aria-label={t.custom} maxLength={60}
+          onChange={(e) => setTarget({ ...target, custom: e.target.value })} />
       )}
 
       <div className="pr-status" aria-live="polite">
-        <span>{status}</span>
+        <span>{memory && !dotPhase && !result ? t.memoryHint : status}</span>
         {guided && n > 1 && (
           <span className="pr-pips">{targets.map((_, i) => <i key={i} className={i < game.cur ? 'done' : i === game.cur ? 'cur' : ''} />)}</span>
         )}
@@ -435,15 +501,15 @@ export function PracticeScreen({ target, setTarget, progress, setProgress }: {
             <line x1={-off.dx} x2={W - off.dx} y1={base - fs * 0.45} y2={base - fs * 0.45} stroke="#efd9cb" strokeDasharray="6 7" />
             <line x1={-off.dx} x2={W - off.dx} y1={base} y2={base} stroke={ACCENT} strokeOpacity=".45" strokeWidth={1.5} />
             <line x1={-off.dx} x2={W - off.dx} y1={base + fs * 0.45} y2={base + fs * 0.45} stroke="#eee5d6" />
-            {showGuide && (
-              <text x={W - 4} y={base} direction="rtl" textAnchor="start" style={{ fontFamily: fontFamily(font) + ',serif', fontSize: fs }} fill="#f0e8db">{text}</text>
+            {showGuide && !hide && (
+              <text x={trace.width - 2 * (fs / raw!.trace.fs)} y={base} direction="rtl" textAnchor="start" style={{ fontFamily: fontFamily(font) + ',serif', fontSize: fs }} fill="#f0e8db">{text}</text>
             )}
             {/* Lanes: how far from the centre line the ink may go. */}
-            {targets.map((p, i) => (guided ? i === game.cur : true) && (
+            {!hide && targets.map((p, i) => (guided ? i === game.cur : true) && (
               <path key={`l${i}`} d={strokePath(p.pts)} fill="none" strokeLinecap="round" strokeLinejoin="round"
                 stroke={guided ? GOOD : '#9db7cf'} strokeOpacity={guided ? 0.13 : 0.16} strokeWidth={lane} />
             ))}
-            {targets.map((p, i) => {
+            {!hide && targets.map((p, i) => {
               const done = guided && i < game.cur, cur = guided && i === game.cur;
               return (
                 <path key={i} d={strokePath(p.pts)} fill="none" strokeLinecap="round" strokeLinejoin="round"
@@ -452,11 +518,11 @@ export function PracticeScreen({ target, setTarget, progress, setProgress }: {
                   strokeDasharray={done ? undefined : `${fs * 0.06} ${fs * 0.055}`} />
               );
             })}
-            {chevrons.map((c, i) => (
+            {!hide && chevrons.map((c, i) => (
               <path key={`c${i}`} d={`M${-chev} ${-chev}L0 0L${-chev} ${chev}`} fill="none" stroke={ACCENT} strokeWidth={Math.max(2, fs * 0.018)}
                 strokeLinecap="round" strokeLinejoin="round" transform={`translate(${c.x} ${c.y}) rotate(${(c.angle * 180) / Math.PI})`} />
             ))}
-            {trace.dots.map((d, i) => (
+            {trace.dots.map((d, i) => (dotsShown || game.dots[i]) && (
               <g key={`d${i}`}>
                 {dotPhase && !game.dots[i] && (
                   <circle cx={d.cx} cy={d.cy} r={d.r + 4} fill={GOOD} opacity=".18">
@@ -468,7 +534,7 @@ export function PracticeScreen({ target, setTarget, progress, setProgress }: {
               </g>
             ))}
             {/* Numbered starts of the strokes still to come. */}
-            {guided && targets.map((p, i) => i > game.cur && (
+            {guided && !hide && targets.map((p, i) => i > game.cur && (
               <g key={`n${i}`} opacity=".75">
                 <circle cx={p.pts[0][0]} cy={p.pts[0][1]} r={Math.max(8, fs * 0.05)} fill="#fff" stroke="#a89d8a" strokeWidth={1.5} />
                 <text x={p.pts[0][0]} y={p.pts[0][1]} dy=".35em" textAnchor="middle" fontSize={Math.max(10, fs * 0.06)} fill="#7a6f5e" fontWeight={700}>{i + 1}</text>
@@ -476,54 +542,66 @@ export function PracticeScreen({ target, setTarget, progress, setProgress }: {
             ))}
             {startPt && (
               <g className="start">
-                <circle cx={startPt[0]} cy={startPt[1]} r={Math.max(10, fs * 0.065)} fill={GOOD} opacity=".2">
-                  <animate attributeName="r" values={`${Math.max(10, fs * 0.065)};${Math.max(18, fs * 0.12)};${Math.max(10, fs * 0.065)}`} dur="1.4s" repeatCount="indefinite" />
+                <circle cx={startPt[0]} cy={startPt[1]} r={startR} fill={GOOD} opacity=".2">
+                  <animate attributeName="r" values={`${startR};${startR * 1.7};${startR}`} dur="1.4s" repeatCount="indefinite" />
                 </circle>
-                <circle cx={startPt[0]} cy={startPt[1]} r={Math.max(11, fs * 0.07)} fill={GOOD} />
-                <text x={startPt[0]} y={startPt[1]} dy=".35em" textAnchor="middle" fontSize={Math.max(12, fs * 0.08)} fill="#fff" fontWeight={700}>{game.cur + 1}</text>
+                <circle cx={startPt[0]} cy={startPt[1]} r={startR} fill={GOOD} />
+                <text x={startPt[0]} y={startPt[1]} dy=".35em" textAnchor="middle" fontSize={startR * 1.15} fill="#fff" fontWeight={700}>{game.cur + 1}</text>
               </g>
             )}
           </g></svg>
         )}
         <canvas ref={fxRef} />
         <canvas ref={inkRef} />
-        {result && (
-          <div className="celebrate" onPointerDown={(e) => e.stopPropagation()}>
-            <div className="msg">{result.msg}</div>
-            <Stars n={result.stars} />
-            <div className="acc">{t.accuracy}: <b>{Math.round(result.acc * 100)}%</b></div>
-            <div className="pr-row">
-              <button className="btn" onClick={reset}>{t.tryAgain}</button>
-              <button className="btn primary" onClick={() => go(1)}>{t.next}</button>
-            </div>
-          </div>
-        )}
       </div>
 
       <div className="meter" role="progressbar" aria-label={t.progress} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(meter * 100)}><div style={{ width: `${Math.round(meter * 100)}%` }} /></div>
-      <div className={`note${game.bad ? ' bad' : ''}`} aria-live="assertive">{game.msg || '\u00a0'}</div>
+      {result ? (
+        <div className="celebrate" role="status" ref={(el) => el?.scrollIntoView({ block: 'nearest' })}>
+          <div className="top">
+            <div><div className="msg">{result.msg}</div><div className="acc">{t.accuracy}: <b>{Math.round(result.acc * 100)}%</b></div></div>
+            <Stars n={result.stars} />
+          </div>
+          <div className="pr-row">
+            <button className={`btn${target.form === 'custom' || result.stars < 2 ? ' primary' : ''}`} onClick={reset}>{t.tryAgain}</button>
+            {target.form !== 'custom' && (
+              <button className={`btn${result.stars >= 2 ? ' primary' : ''}`} onClick={next}>{lastStep ? t.nextLetter : t.next}</button>
+            )}
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className={`note${game.bad ? ' bad' : ''}`} aria-live="assertive">{game.msg || '\u00a0'}</div>
 
-      <div className="pr-row">
-        <button className="btn" onClick={say}>{Icon.speaker}{t.listen}</button>
-        <button className="btn" onClick={() => showMe(guided && game.cur < n ? game.cur : 0)}>{Icon.play}{t.showMe}</button>
-        <button className="btn" onClick={undo} disabled={!game.moves}>{Icon.undo}{t.undo}</button>
-        <button className="btn" onClick={reset}>{Icon.clear}{t.clear}</button>
-      </div>
-      <div style={{ width: '100%', maxWidth: 560 }}>
-        <Seg<Strictness> value={strict} label={t.strictness} onChange={changeStrict}
-          options={[{ v: 'easy', label: t.easy }, { v: 'normal', label: t.normal }, { v: 'strict', label: t.strict }]} />
-      </div>
-      <div className="pr-row" style={{ maxWidth: 560, alignItems: 'center' }}>
-        <div style={{ flex: 1, minWidth: 200 }}><Toggle label={t.showGuide} checked={showGuide} onChange={setShowGuide} /></div>
-        <select value={font} onChange={(e) => setFont(e.target.value as FontId)} aria-label={t.font}
-          style={{ border: '1px solid var(--line)', borderRadius: 10, padding: 8, background: 'var(--card)', fontSize: 16 }}>
-          {FONTS.filter((f) => PRACTICE_FONTS.includes(f.id)).map((f) => <option key={f.id} value={f.id}>{lang === 'ar' ? f.ar : f.en}</option>)}
-        </select>
-      </div>
-      {single && trace && !guided && font !== 'naskh' && (
-        <button className="btn" onClick={() => setFont('naskh')}>{t.freeFont}</button>
+          <div className="pr-tools">
+            <button className="btn" onClick={say}>{Icon.speaker}{t.listen}</button>
+            <button className="btn" onClick={() => showMe(guided && game.cur < n ? game.cur : 0)}>{Icon.play}{t.showMe}</button>
+            <button className="btn" onClick={undo} disabled={!game.moves}>{Icon.undo}{t.undo}</button>
+            <button className="btn" onClick={reset}>{Icon.clear}{t.clear}</button>
+          </div>
+        </>
       )}
-      {best > 0 && !result && <Stars n={best} />}
+
+      {settings && (
+        <Modal title={t.settings} label={t.settings} closeLabel={t.close} onClose={() => setSettings(false)}>
+          <div className="field">
+            {t.strictness}
+            <Seg<Strictness> value={strict} label={t.strictness} onChange={changeStrict}
+              options={[{ v: 'easy', label: t.easy }, { v: 'normal', label: t.normal }, { v: 'strict', label: t.strict }]} />
+          </div>
+          <Toggle label={t.showGuide} checked={showGuide} onChange={setShowGuide} />
+          <Toggle label={t.sound} checked={sound} onChange={(v) => { setSound(v); setSoundState(v); if (v) play('stroke'); }} />
+          <label className="field">
+            {t.font}
+            <select value={font} onChange={(e) => setFont(e.target.value as FontId)}>
+              {FONTS.filter((f) => PRACTICE_FONTS.includes(f.id)).map((f) => <option key={f.id} value={f.id}>{lang === 'ar' ? f.ar : f.en}</option>)}
+            </select>
+          </label>
+          {single && trace && !guided && font !== 'naskh' && (
+            <button className="btn" onClick={() => setFont('naskh')}>{t.freeFont}</button>
+          )}
+        </Modal>
+      )}
     </div>
   );
 }

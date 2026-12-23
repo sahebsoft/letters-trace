@@ -1,7 +1,7 @@
 {
   "name": "letters-trace",
   "private": true,
-  "version": "2.2.0",
+  "version": "3.0.0",
   "type": "module",
   "description": "Arabic letter tracing: printable worksheets and on-screen finger tracing practice.",
   "scripts": {
@@ -9,6 +9,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts",
     "cap:sync": "npm run build && cap sync",
     "android:apk": "npm run cap:sync && cd android && ./gradlew assembleDebug",
     "assets": "capacitor-assets generate --android --ios --iconBackgroundColor '#b4532a' --splashBackgroundColor '#fbf8f1' --splashBackgroundColorDark '#1d1b17'"
